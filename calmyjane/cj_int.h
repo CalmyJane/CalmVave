@@ -29,7 +29,7 @@ FM1_AUDIO_CODE unsigned cj_audio_active(void);
 void cj_hello_set(const uint8_t *adpcm, unsigned samples);
 
 enum {
-    CJ_ENGINES = 4,
+    CJ_ENGINES = 2,
     CJ_EDIT_PAGES = 3,
     CJ_PAGE_PARAMS = 4,
     CJ_PARAM_ENV = CJ_EDIT_PAGES * CJ_PAGE_PARAMS,  /* 12..15 */
@@ -45,24 +45,26 @@ enum {
     CJ_MACROS = 4,
     CJ_SCALES = 8
 };
-enum { CJ_ACID, CJ_NEON, CJ_FOLD, CJ_STRING };
-enum { T_KICK, T_CLAP, T_HAT, T_OHAT, T_PERC, T_RIDE, T_ACID, T_SYNTH };
+enum { CJ_ACID, CJ_NEON };
+/* T_ACID is the BASS track, T_SYNTH the single LEAD. */
+enum { T_KICK, T_CLAP, T_HAT, T_OHAT, T_PERC, T_RMBL, T_ACID, T_SYNTH };
 
 /* Performance macros a preset can put on KNOB 1-4. */
 enum {
     M_FILTER,   /* DJ filter: left low-pass, right high-pass */
-    M_HIPASS,   /* high-pass sweep for builds */
-    M_ROLL,     /* snare roll builder: 1/8, 1/16, 1/32, 1/48 with rising pitch */
+    M_BUILD,    /* one-knob drop builder: high-pass, snare roll, riser, then
+                   silence at the top - let go for the drop */
+    M_ROLL,     /* snare roll: 1/8, 1/16, 1/32, 1/48 with rising pitch */
     M_CRUSH,    /* bit + rate crusher */
     M_THROW,    /* delay throw: more send and feedback */
-    M_ACIDM,    /* acid squelch: cutoff, resonance, env mod */
-    M_DENSITY,  /* thin out or fill up hats, percussion and ride */
-    M_DRIVE,    /* master saturation */
-    M_KILL,     /* kick and bass kill for breakdowns, low cut */
-    M_RISER,    /* noise riser with rising synth pitch */
-    M_GATE,     /* 16th trance gate on the synth */
+    M_SQUELCH,  /* bass: cutoff, resonance, env mod and distortion */
+    M_DENSITY,  /* thin out or fill up hats and percussion */
+    M_DRIVE,    /* master and kick distortion */
+    M_KILL,     /* kick, rumble and bass kill for breakdowns */
+    M_RUMBLE,   /* more, longer, dirtier rumble */
+    M_GATE,     /* 16th trance gate on the lead */
     M_DECAY,    /* longer or shorter drums */
-    M_PITCH,    /* transpose acid and synth +-12 */
+    M_KICK,     /* kick pitch and punch */
     M_SWING,
     M_COUNT
 };

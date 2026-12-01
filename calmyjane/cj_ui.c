@@ -163,11 +163,22 @@ CJ_SMALL static void note_name(int midi, char *out)
 
 /* ------------------------------------------------------------ helpers */
 CJ_SMALL static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
-CJ_SMALL static int accelerate(int delta, unsigned span)
+/* Speed-sensitive knobs: a slow turn moves one step per detent, a fast spin
+ * covers the whole range in about one revolution. */
+static uint32_t enc_time[7];
+static int8_t enc_dir[7];
+CJ_SMALL static int accelerate(unsigned e, int delta, unsigned span)
 {
-    int a = delta < 0 ? -delta : delta;
-    if (span < 32U) return delta;
-    return delta * (a >= 3 ? 4 : a == 2 ? 2 : 1);
+    uint32_t dt = frame_now - enc_time[e];
+    int dir = delta > 0 ? 1 : -1, a = delta < 0 ? -delta : delta;
+    enc_time[e] = frame_now;
+    if (dir != enc_dir[e]) { enc_dir[e] = (int8_t)dir; dt = 1000U; }
+    if (span < 24U) return delta;
+    int mult = dt < 20U ? 10 : dt < 40U ? 7 : dt < 70U ? 4 : dt < 120U ? 2 : 1;
+    if (a >= 3 && mult < 6) mult = 6;
+    else if (a == 2 && mult < 3) mult = 3;
+    int cap = span >= 100U ? 10 : span >= 48U ? 4 : 2;
+    return delta * (mult < cap ? mult : cap);
 }
 CJ_SMALL static void say(const char *message)
 {
@@ -181,10 +192,9 @@ CJ_SMALL static unsigned track_length(unsigned t) { unsigned l = pattern()->leng
 /* Every knob on every page maps to one of these. */
 enum {
     V_NONE, V_NOTE, V_LENGTH, V_LEVEL, V_SEND, V_TUNE, V_DECAY, V_TONE, V_DRIVE,
-    V_ENGINE, V_CHORD, V_GATE, V_TEMPO, V_SWING, V_DTIME, V_FDBK, V_RETURN, V_CRUSH,
+    V_CHORD, V_GATE, V_TEMPO, V_SWING, V_DTIME, V_FDBK, V_RETURN, V_CRUSH,
     V_ROOT, V_SCALE, V_ENG = 64 /* + engine parameter index */
 };
-static const char *const engine_names[] = {"ACID", "NEON", "FOLD", "STRNG"};
 static const char *const chord_names[] = {"NOTE", "MIN", "MIN7", "SUS4", "MADD9"};
 
 CJ_SMALL static unsigned edit_pages(void)
@@ -204,7 +214,7 @@ CJ_SMALL static unsigned knob_id(unsigned col)
     if (page == 0) { static const uint8_t first[4] = {V_NOTE, V_LENGTH, V_LEVEL, V_SEND}; return first[col]; }
     if (ui.track < CJ_DRUMS) return V_TUNE + col;
     if (ui.track == T_SYNTH) {
-        if (page == 1) { static const uint8_t setup[4] = {V_ENGINE, V_CHORD, V_GATE, V_NONE}; return setup[col]; }
+        if (page == 1) { static const uint8_t setup[4] = {V_CHORD, V_GATE, V_NONE, V_NONE}; return setup[col]; }
         --page;
     }
     unsigned engine = ui.track == T_ACID ? CJ_ACID : cj.engine;
@@ -236,7 +246,6 @@ CJ_SMALL static const char *vp_info(unsigned id, int *value, int *lo, int *hi)
     case V_SEND: *value = cj.send[ui.track]; return "DELAY";
     case V_TUNE: case V_DECAY: case V_TONE: case V_DRIVE:
         *value = cj.drum[ui.track][id - V_TUNE]; return cj_drum_param[id - V_TUNE].name;
-    case V_ENGINE: *lo = 1; *hi = 3; *value = cj.engine; return "ENGINE";
     case V_CHORD: *hi = 4; *value = cj.chord; return "CHORD";
     case V_GATE: *lo = 10; *hi = 100; *value = cj.gate; return "GATE";
     case V_TEMPO: *lo = 60; *hi = 200; *value = cj.tempo; return "TEMPO";
@@ -268,7 +277,6 @@ CJ_SMALL static void vp_set(unsigned id, int v)
     case V_LEVEL: cj.level[ui.track] = (uint8_t)v; break;
     case V_SEND: cj.send[ui.track] = (uint8_t)v; break;
     case V_TUNE: case V_DECAY: case V_TONE: case V_DRIVE: cj.drum[ui.track][id - V_TUNE] = (uint8_t)v; break;
-    case V_ENGINE: if (cj.engine != v) { cj.engine = (uint8_t)v; (void)cj_event(CJ_EV_ENGINE, cj.engine, 0); } break;
     case V_CHORD: cj.chord = (uint8_t)v; break;
     case V_GATE: cj.gate = (uint8_t)v; break;
     case V_TEMPO: cj.tempo = (uint16_t)v; break;
@@ -287,7 +295,6 @@ CJ_SMALL static void vp_text(unsigned id, int v, char *out)
     case V_NOTE:
         if (!(ui.track == T_PERC || cj_melodic(ui.track))) { strcpy(out, "-"); return; }
         note_name(cj_track_root(ui.track) + v, out); return;
-    case V_ENGINE: strcpy(out, engine_names[v & 3]); return;
     case V_CHORD: strcpy(out, chord_names[v % 5]); return;
     case V_DTIME: strcpy(out, cj_fx_param[0].names[v & 7]); return;
     case V_CRUSH: if (!v) { strcpy(out, "OFF"); return; } break;
@@ -314,8 +321,9 @@ CJ_SMALL static void macro_text(unsigned m, char *out)
         return;
     case M_ROLL: { static const char *const z[5] = {"OFF", "1/8", "1/16", "1/32", "1/48"};
         strcpy(out, z[v < 13 ? 0 : v < 45 ? 1 : v < 76 ? 2 : v < 108 ? 3 : 4]); return; }
-    case M_DENSITY: case M_DECAY: { int c = v - 64; if (c > 0) *out++ = '+'; number(out, c); return; }
-    case M_PITCH: { int c = (v - 64) * 24 / 128; if (c > 0) *out++ = '+'; number(out, c); return; }
+    case M_BUILD: { static const char *const z[6] = {"OFF", "HP", "ROLL", "FAST", "1/48", "DROP"};
+        strcpy(out, z[v < 13 ? 0 : v < 38 ? 1 : v < 70 ? 2 : v < 96 ? 3 : v < 117 ? 4 : 5]); return; }
+    case M_DENSITY: case M_DECAY: case M_KICK: { int c = v - 64; if (c > 0) *out++ = '+'; number(out, c); return; }
     default: if (!v) { strcpy(out, "OFF"); return; } number(out, v); return;
     }
 }
@@ -748,7 +756,7 @@ CJ_SMALL static void handle_knobs(const int16_t *enc)
         int d = enc[2 + col];
         if (!d) continue;
         if (ui.page == P_PLAY) {
-            int v = cj.macro[col] + accelerate(d, 127);
+            int v = cj.macro[col] + accelerate(2U + col, d, 127);
             cj.macro[col] = (uint8_t)clampi(v, 0, 127);
             continue;
         }
@@ -756,7 +764,7 @@ CJ_SMALL static void handle_knobs(const int16_t *enc)
         int v, lo, hi;
         const char *name = vp_info(id, &v, &lo, &hi);
         if (!id || !*name) continue;
-        vp_set(id, clampi(v + accelerate(d, (unsigned)(hi - lo)), lo, hi));
+        vp_set(id, clampi(v + accelerate(2U + col, d, (unsigned)(hi - lo)), lo, hi));
         if (id == V_NOTE && !cj.playing) {
             int midi = cj_track_root(ui.track) + pattern()->step[ui.track][ui.last_step[ui.track]].note;
             if (ui.track == T_PERC) (void)cj_event(CJ_EV_DRUM, T_PERC, 100);

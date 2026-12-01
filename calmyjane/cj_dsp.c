@@ -134,11 +134,11 @@ FM1_AUDIO_CODE unsigned cj_audio_active(void) { return audio_on; }
 void cj_set_audio_active(unsigned on) { audio_on = on; }
 
 /* -------------------------------------------------------------- shared */
-static float lfo_phase, lfo_value, lfo_hold;
+static float lfo_phase, lfo_value;
 static float acid_lfo, acid_hold;
 /* Macro offsets, refreshed by the master section once per block. */
-static float acid_cut_add, acid_res_add, acid_env_add, pitch_add;
-static float drift_phase;
+static float acid_cut_add, acid_res_add, acid_env_add, acid_drive_add, pitch_add;
+static float kick_tune_add, kick_drive_add, rumble_boost;
 static unsigned cur_engine;
 static float out_l[FM1_BLOCK_FRAMES], out_r[FM1_BLOCK_FRAMES];
 
@@ -212,7 +212,8 @@ static FM1_AUDIO_CODE void acid_render(unsigned frames)
     float tune = (float)p[5] - 12.0f;
     float glide = 1.0f - decay_coef(knob_time(p[6], 0.008f, 0.35f) * 0.35f);
     float accent_amt = p01(p[7]);
-    float drive = 1.0f + p01(p[8]) * p01(p[8]) * 30.0f;
+    float dr = clampf(p01(p[8]) + acid_drive_add, 0.0f, 1.0f);
+    float drive = 1.0f + dr * dr * 30.0f;
     unsigned drive_type = p[9];
     float sub = p01(p[10]) * 0.8f;
     float level = p01(p[11]);
@@ -303,10 +304,6 @@ struct voice {
 };
 static struct voice voice[VOICES];
 static uint32_t voice_clock;
-enum { KS_LEN = 1024 };
-static float ks_line[VOICES][KS_LEN];
-static uint16_t ks_write[VOICES];
-static float ks_burst[KS_LEN];
 
 static FM1_AUDIO_CODE struct voice *voice_alloc(int note, unsigned limit, unsigned *index)
 {
@@ -351,39 +348,12 @@ static FM1_AUDIO_CODE void poly_on(int note, float velocity, unsigned legato)
     v->note = (int8_t)note;
     v->target = (float)note;
     v->pitch = cj.param[CJ_NEON][8] && cur_engine == CJ_NEON ? glide_from : (float)note;
-    if (cur_engine == CJ_FOLD && cj.param[CJ_FOLD][8]) v->pitch = glide_from;
     v->vel = velocity;
     if (!v->active) v->env = 0.0f;
     v->gate = 1; v->active = 1; v->stage = 0;
     v->age = ++voice_clock;
     v->fenv = 1.0f;
     v->age_vib = 0.0f;
-    if (cur_engine == CJ_FOLD) v->lpg = 1.0f;
-    if (cur_engine == CJ_STRING) {
-        const uint8_t *p = cj.param[CJ_STRING];
-        float pitch = (float)note + 12.0f * (float)((int)p[5] - 2);
-        float hz = mtof(pitch);
-        float len = SR / hz;
-        if (len > KS_LEN - 4) len = KS_LEN - 4;
-        if (len < 2.0f) len = 2.0f;
-        v->delay_len = len;
-        v->damp = 0.0f;
-        /* Excite: filtered noise burst with a pick-position comb. */
-        unsigned n = (unsigned)len;
-        unsigned pick = 1U + (unsigned)(p01(p[2]) * 0.5f * (float)n);
-        float bright = 0.15f + p01(p[1]) * 0.85f, lp = 0.0f;
-        float *line = ks_line[index];
-        float *burst = ks_burst;
-        for (unsigned i = 0; i < n; ++i) { lp += (noise() - lp) * bright; burst[i] = lp; }
-        unsigned w = ks_write[index];
-        for (unsigned i = 0; i < n; ++i) {
-            float x = burst[i] - burst[(i + pick) % n];
-            line[(w + KS_LEN - n + i) % KS_LEN] = x * velocity * 0.9f;
-        }
-        v->last = 0.0f;
-        v->bow_env = 0.0f;
-        v->env = 0.1f;
-    }
 }
 static FM1_AUDIO_CODE void poly_off(int note)
 {
@@ -486,152 +456,6 @@ static FM1_AUDIO_CODE void neon_render(unsigned frames)
     }
 }
 
-/* ---------------------------------------------------------------- FOLD */
-static const float fold_ratio[9] FM1_AUDIO_DATA = {0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 3.5f, 4.0f, 5.0f, 7.0f};
-static FM1_AUDIO_CODE void fold_render(unsigned frames)
-{
-    const uint8_t *p = cj.param[CJ_FOLD];
-    float fold = p01(p[0]) * 6.0f;
-    float symm = (p01(p[1]) - 0.5f) * 1.2f;
-    float ratio = fold_ratio[p[2] < 9 ? p[2] : 1];
-    float fm = p01(p[3]) * p01(p[3]) * 3.0f;
-    float lpg_dec = decay_coef(knob_time(p[4], 0.03f, 3.0f));
-    float color = p01(p[5]);
-    float lpg_rel = decay_coef(knob_time(p[6], 0.01f, 2.0f));
-    float octave = 12.0f * (float)((int)p[7] - 2);
-    float glide = p[8] ? 1.0f - decay_coef(knob_time(p[8], 0.01f, 1.0f) * 0.3f) : 1.0f;
-    float drift = p01(p[9]) * 0.25f;
-    float noise_lvl = p01(p[10]) * 0.5f;
-    float level = p01(p[11]) * 1.4f;
-    float atk = 1.0f - decay_coef(knob_time(p[12], 0.0005f, 1.0f) * 0.35f);
-    float fdec = decay_coef(knob_time(p[13], 0.01f, 3.0f));
-    float fenv_amt = p01(p[14]) * 6.0f;
-    unsigned loop = p[15];
-    float lfo_hz = knob_time(p[16], 0.05f, 20.0f);
-    float lfo_fold = p01(p[17]) * 4.0f;
-    float lfo_pitch = p01(p[18]) * p01(p[18]) * 12.0f;
-    float random = p01(p[19]);
-
-    for (unsigned n = 0; n < frames; ++n) {
-        float previous = lfo_phase;
-        lfo_phase += lfo_hz * INV_SR;
-        if (lfo_phase >= 1.0f) lfo_phase -= 1.0f;
-        float lfo = fsin(lfo_phase);
-        if (lfo_phase < previous) lfo_hold = noise();
-        lfo = lfo * (1.0f - random) + lfo_hold * random;
-        drift_phase += 0.37f * INV_SR;
-        if (drift_phase >= 1.0f) drift_phase -= 1.0f;
-        float d = fsin(drift_phase) * drift;
-        float out = 0.0f;
-        for (unsigned i = 0; i < VOICES; ++i) {
-            struct voice *v = &voice[i];
-            if (!v->active) continue;
-            if (v->gate) {
-                if (v->stage == 0) { v->env += (1.05f - v->env) * atk; if (v->env >= 1.0f) { v->env = 1.0f; v->stage = 1; } }
-                else { v->env *= fdec; if (loop && v->env < 0.05f) v->stage = 0; }
-                v->lpg *= lpg_dec;
-                if (v->lpg < 0.6f && loop) v->lpg = 1.0f;
-            } else {
-                v->env *= fdec;
-                v->lpg *= lpg_rel;
-                if (v->lpg < 0.0005f) { v->active = 0; continue; }
-            }
-            v->pitch += (v->target - v->pitch) * glide;
-            float hz = mtof(v->pitch + octave + d + lfo * lfo_pitch);
-            float dt = hz * INV_SR;
-            v->ph[1] += dt * ratio;
-            if (v->ph[1] >= 1.0f) v->ph[1] -= (float)ifloor(v->ph[1]);
-            float mod = fsin(v->ph[1]);
-            v->ph[0] += dt;
-            if (v->ph[0] >= 1.0f) v->ph[0] -= 1.0f;
-            float x = fsin(v->ph[0] + mod * fm * (0.4f + v->env * 0.6f));
-            /* Wavefolder: gain into a triangle fold, smoothed into sines. */
-            float gain = 1.0f + fold + v->env * fenv_amt + lfo * lfo_fold;
-            float u = x * gain + symm + noise() * noise_lvl;
-            float folded = fsin(u * 0.25f);
-            /* Low pass gate: vactrol-ish, filter and VCA from one control. */
-            float lev = v->lpg * v->vel;
-            float cut = prewarp(40.0f * fexp2(lev * (4.0f + color * 8.0f)));
-            float G = cut / (1.0f + cut);
-            v->lp += (folded - v->lp) * G * 2.0f;
-            float vca = color * lev + (1.0f - color);
-            out += v->lp * vca * (0.3f + 0.7f * lev);
-        }
-        float y = soft(out * level);
-        out_l[n] += y;
-        out_r[n] += y;
-    }
-}
-
-/* -------------------------------------------------------------- STRING */
-static float body_s1, body_s2;
-static FM1_AUDIO_CODE void string_render(unsigned frames)
-{
-    const uint8_t *p = cj.param[CJ_STRING];
-    float decay = 0.985f + p01(p[0]) * 0.0148f;
-    float bright = 0.2f + p01(p[1]) * 0.8f;
-    float body = p01(p[3]);
-    float damp_rate = 0.0005f + p01(p[4]) * 0.01f;
-    float stereo = p01(p[6]);
-    float level = p01(p[7]) * 0.7f;
-    float bow = p01(p[12]);
-    float bow_atk = 1.0f - decay_coef(knob_time(p[13], 0.005f, 2.0f) * 0.35f);
-    float bow_rel = decay_coef(knob_time(p[14], 0.01f, 2.0f));
-    float bow_color = 0.05f + p01(p[15]) * 0.9f;
-    float vib_hz = knob_time(p[16], 0.5f, 9.0f);
-    float vib = p01(p[17]) * p01(p[17]) * 0.03f;
-    float vib_delay = decay_coef(knob_time(p[18], 0.01f, 2.0f));
-    float trem = p01(p[19]) * 0.8f;
-    float bg = prewarp(220.0f), bk = 1.2f;
-    float ba1 = 1.0f / (1.0f + bg * (bg + bk)), ba2 = bg * ba1, ba3 = bg * ba2;
-
-    for (unsigned n = 0; n < frames; ++n) {
-        lfo_phase += vib_hz * INV_SR;
-        if (lfo_phase >= 1.0f) lfo_phase -= 1.0f;
-        float lfo = fsin(lfo_phase);
-        float L = 0.0f, R = 0.0f;
-        for (unsigned i = 0; i < VOICES; ++i) {
-            struct voice *v = &voice[i];
-            if (!v->active) continue;
-            float *line = ks_line[i];
-            unsigned w = ks_write[i];
-            v->age_vib = v->gate ? 1.0f - (1.0f - v->age_vib) * vib_delay : v->age_vib;
-            float len = v->delay_len * (1.0f - lfo * vib * v->age_vib);
-            int li = (int)len;
-            float frac = len - (float)li;
-            float a = line[(w + KS_LEN - (unsigned)li) % KS_LEN];
-            float b = line[(w + KS_LEN - (unsigned)li - 1U) % KS_LEN];
-            float x = a + (b - a) * frac;
-            /* Loop filter: one-pole low-pass sets brightness of the decay. */
-            v->last += (x - v->last) * bright;
-            float fb = v->last * (v->gate ? decay : decay * (1.0f - v->damp));
-            if (!v->gate && v->damp < 0.5f) v->damp += damp_rate;
-            /* Bow: continuous filtered noise while held. */
-            v->bow_env = v->gate ? v->bow_env + (1.0f - v->bow_env) * bow_atk : v->bow_env * bow_rel;
-            if (bow > 0.0f) {
-                v->lp += (noise() - v->lp) * bow_color;
-                fb += v->lp * bow * v->bow_env * 0.05f;
-            }
-            line[w] = clampf(fb, -2.0f, 2.0f);
-            ks_write[i] = (uint16_t)((w + 1U) % KS_LEN);
-            float amp = 1.0f - trem * (0.5f + 0.5f * lfo);
-            float pan = ((float)i - 1.5f) * 0.5f * stereo;
-            L += x * amp * (1.0f - pan);
-            R += x * amp * (1.0f + pan);
-            v->env = v->env * 0.999f + (x < 0.0f ? -x : x) * 0.001f;
-            if (!v->gate && v->env < 0.0003f && v->bow_env < 0.001f) v->active = 0;
-        }
-        float mono = (L + R) * 0.5f;
-        float v3 = mono - body_s2;
-        float v1 = ba1 * body_s1 + ba2 * v3;
-        float v2 = body_s2 + ba2 * body_s1 + ba3 * v3;
-        body_s1 = 2.0f * v1 - body_s1; body_s2 = 2.0f * v2 - body_s2;
-        float bp = v1 * body * 1.5f;
-        out_l[n] += soft((L + bp) * level);
-        out_r[n] += soft((R + bp) * level);
-    }
-}
-
 /* ------------------------------------------------------------ dispatch */
 static FM1_AUDIO_CODE void synth_on(int note, float velocity, unsigned legato)
 {
@@ -640,11 +464,7 @@ static FM1_AUDIO_CODE void synth_on(int note, float velocity, unsigned legato)
 }
 static FM1_AUDIO_CODE void synth_render(unsigned frames)
 {
-    switch (cur_engine) {
-    case CJ_FOLD: fold_render(frames); break;
-    case CJ_STRING: string_render(frames); break;
-    default: neon_render(frames); break;
-    }
+    neon_render(frames);
 }
 static FM1_AUDIO_CODE void voices_release(void)
 {
@@ -659,7 +479,7 @@ struct drum {
     uint8_t on;
 };
 static struct drum drums[CJ_DRUMS];
-static float metal_ph[6], metal_hp1, metal_hp2, metal_hp3;
+static float metal_ph[6], metal_hp1, metal_hp2;
 static float drum_decay_mul = 1.0f, roll_pitch;
 static const float metal_ratio[6] FM1_AUDIO_DATA = {1.0f, 1.4826f, 1.8007f, 2.5456f, 2.7272f, 3.8504f};
 
@@ -684,17 +504,20 @@ static FM1_AUDIO_CODE void drums_render(float *mono, float *left, float *right, 
         drive[t] = 1.0f + p01(p[3]) * p01(p[3]) * 12.0f;
         sendg[t] = p01(cj.send[t]) * gain[t];
     }
-    static const float lo[CJ_DRUMS] FM1_AUDIO_DATA = {0.08f, 0.05f, 0.012f, 0.08f, 0.02f, 0.25f};
-    static const float hi[CJ_DRUMS] FM1_AUDIO_DATA = {1.4f, 0.6f, 0.18f, 1.2f, 0.6f, 2.5f};
+    static const float lo[CJ_DRUMS] FM1_AUDIO_DATA = {0.08f, 0.05f, 0.012f, 0.08f, 0.02f, 0.06f};
+    static const float hi[CJ_DRUMS] FM1_AUDIO_DATA = {1.4f, 0.6f, 0.18f, 1.2f, 0.6f, 0.9f};
     for (unsigned t = 0; t < CJ_DRUMS; ++t)
-        dec[t] = decay_coef(knob_time(cj.drum[t][1], lo[t], hi[t]) * drum_decay_mul);
-    float kick_f = 50.0f * fexp2(tune[T_KICK]), kick_sweep = 2.0f + tone[T_KICK] * 8.0f;
+        dec[t] = decay_coef(knob_time(cj.drum[t][1], lo[t], hi[t]) * drum_decay_mul * (t == T_RMBL ? 1.0f + rumble_boost * 0.6f : 1.0f));
+    drive[T_KICK] *= 1.0f + kick_drive_add * 6.0f;
+    drive[T_RMBL] *= 1.0f + rumble_boost * 2.0f;
+    float kick_f = 50.0f * fexp2(tune[T_KICK] + kick_tune_add), kick_sweep = 2.0f + tone[T_KICK] * 8.0f;
+    float rum_f = 45.0f * fexp2(tune[T_RMBL] + kick_tune_add), rum_lp = clampf((60.0f + tone[T_RMBL] * 400.0f) * (2.0f * PI * INV_SR), 0.001f, 0.5f);
+    float rum_gain = 1.4f * (1.0f + rumble_boost);
     float pdec = decay_coef(0.012f + tone[T_KICK] * 0.03f);
     float clap_g = prewarp(900.0f * fexp2(tune[T_CLAP] + roll_pitch * 1.5f)), clap_k = 1.6f - tone[T_CLAP] * 1.2f;
     float ca1 = 1.0f / (1.0f + clap_g * (clap_g + clap_k)), ca2 = clap_g * ca1, ca3 = clap_g * ca2;
     float metal_f = 330.0f * fexp2(tune[T_HAT] * 0.7f);
     float hat_hp = 0.55f + tone[T_HAT] * 0.4f;
-    float ride_f = 420.0f * fexp2(tune[T_RIDE] * 0.7f);
     float perc_dec_pitch = decay_coef(0.02f);
     float burst = decay_coef(0.004f);
     unsigned metal_on = drums[T_HAT].on || drums[T_OHAT].on;
@@ -772,22 +595,20 @@ static FM1_AUDIO_CODE void drums_render(float *mono, float *left, float *right, 
             if (d->env < 0.0005f) d->on = 0;
             l += x * gain[T_PERC] * 0.75f; r += x * gain[T_PERC]; s += x * sendg[T_PERC];
         }
-        /* RIDE: metallic squares at a higher ratio set, band-limited. */
-        d = &drums[T_RIDE];
+        /* RUMBLE: the hard-techno tail - a low sine thump driven hard and
+         * low-passed twice, with a little dirt, on the off-16ths. */
+        d = &drums[T_RMBL];
         if (d->on) {
-            float src = 0.0f;
-            for (unsigned i = 0; i < 3U; ++i) {
-                float ph = d->ph * metal_ratio[i * 2U];
-                src += (ph - (float)ifloor(ph)) < 0.5f ? 1.0f : -1.0f;
-            }
-            d->ph += ride_f * INV_SR;
-            if (d->ph >= 64.0f) d->ph -= 64.0f;
-            src = src * 0.2f + noise() * 0.3f;
-            metal_hp3 += (src - metal_hp3) * (0.4f - tone[T_RIDE] * 0.3f);
-            x = (src - metal_hp3) * d->env * d->vel * 0.6f;
-            d->env *= dec[T_RIDE];
+            d->penv *= pdec;
+            d->ph += rum_f * (1.0f + 1.5f * d->penv) * INV_SR;
+            if (d->ph >= 1.0f) d->ph -= 1.0f;
+            x = soft((fsin(d->ph) + noise() * 0.2f * tone[T_RMBL]) * drive[T_RMBL]);
+            d->s1 += (x - d->s1) * rum_lp;
+            d->s2 += (d->s1 - d->s2) * rum_lp;
+            x = d->s2 * d->env * (1.0f - d->penv * 0.8f) * d->vel * rum_gain;
+            d->env *= dec[T_RMBL];
             if (d->env < 0.0005f) d->on = 0;
-            l += x * gain[T_RIDE]; r += x * gain[T_RIDE] * 0.7f; s += x * sendg[T_RIDE];
+            m += x * gain[T_RMBL]; s += x * sendg[T_RMBL];
         }
         mono[n] = m; left[n] = l; right[n] = r; send[n] = s;
     }
@@ -862,7 +683,7 @@ static FM1_AUDIO_CODE void seq_tick(void)
         const struct cj_step *s = &p->step[t][at];
         unsigned on = (s->flags & CJ_GATE) != 0, ratch = (s->flags & CJ_RATCHET) ? 2U : 1U;
         float velocity = (s->flags & CJ_ACCENT) ? 1.0f : 0.72f;
-        if (t == T_HAT || t == T_OHAT || t == T_PERC || t == T_RIDE) {
+        if (t == T_HAT || t == T_OHAT || t == T_PERC) {
             if (on && density < 0.0f && seq_chance(-density)) on = 0;
             if (!on && density > 0.0f && t != T_OHAT && seq_chance(density * 0.45f)) { on = 1; velocity = 0.45f; }
         }
@@ -950,9 +771,9 @@ static float bus_acid[FM1_BLOCK_FRAMES], bus_syl[FM1_BLOCK_FRAMES], bus_syr[FM1_
 static FM1_AUDIO_CODE void macros_update(void)
 {
     float lp = 20000.0f, hp = 10.0f, crush = p01(cj.fx[3]), swing = (float)cj.swing;
-    float thr = 0.0f, dens = 0.0f, drv = 0.0f, kill = 0.0f, riser = 0.0f, gate = 0.0f, decay = 1.0f, pitch = 0.0f;
+    float thr = 0.0f, dens = 0.0f, drv = 0.0f, kill = 0.0f, riser = 0.0f, gate = 0.0f, decay = 1.0f;
     unsigned roll = 0;
-    float rp = 0.0f, acut = 0.0f, ares = 0.0f, aenv = 0.0f;
+    float rp = 0.0f, acut = 0.0f, ares = 0.0f, aenv = 0.0f, adrv = 0.0f, ktune = 0.0f, rboost = 0.0f;
     for (unsigned m = 0; m < CJ_MACROS; ++m) {
         float v = p01(cj.macro[m]);
         switch (cj.macro_id[m]) {
@@ -960,30 +781,40 @@ static FM1_AUDIO_CODE void macros_update(void)
             if (v < 0.47f) lp = 20000.0f * fexp2(-(0.47f - v) * 14.9f);
             if (v > 0.53f) hp = 20.0f * fexp2((v - 0.53f) * 15.5f);
             break;
-        case M_HIPASS: { float h = 20.0f * fexp2(v * 6.6f); if (h > hp) hp = h; break; }
-        case M_ROLL: roll = v < 0.1f ? 0U : v < 0.35f ? 1U : v < 0.6f ? 2U : v < 0.85f ? 3U : 4U; rp = v; break;
+        case M_BUILD: {
+            /* High-pass, roll and riser climb together; the top is silence. */
+            float h = 20.0f * fexp2(v * 6.3f);
+            if (h > hp) hp = h;
+            unsigned z = v < 0.3f ? 0U : v < 0.55f ? 1U : v < 0.75f ? 2U : v < 0.9f ? 3U : 4U;
+            if (z > roll) { roll = z; rp = v; }
+            if (v > riser) riser = v;
+            if (v > 0.92f) kill = 1.0f;
+            break;
+        }
+        case M_ROLL: { unsigned z = v < 0.1f ? 0U : v < 0.35f ? 1U : v < 0.6f ? 2U : v < 0.85f ? 3U : 4U; if (z > roll) { roll = z; rp = v; } break; }
         case M_CRUSH: if (v > crush) crush = v; break;
         case M_THROW: thr = v; break;
-        case M_ACIDM: acut = v * 40.0f; ares = v * 1.3f; aenv = v * 30.0f; break;
+        case M_SQUELCH: acut = v * 45.0f; ares = v * 1.4f; aenv = v * 35.0f; adrv = v * 0.8f; break;
         case M_DENSITY: dens = (v - 0.5f) * 2.0f; break;
         case M_DRIVE: drv = v; break;
-        case M_KILL: kill = v; break;
-        case M_RISER: riser = v; break;
+        case M_KILL: if (v > kill) kill = v; break;
+        case M_RUMBLE: rboost = v * 2.0f; break;
         case M_GATE: gate = v; break;
         case M_DECAY: decay = fexp2((v - 0.5f) * 2.5f); break;
-        case M_PITCH: pitch = (float)ifloor((v - 0.5f) * 24.0f + 0.5f); break;
+        case M_KICK: ktune = (v - 0.5f) * 1.2f; break;
         default: swing = v * 50.0f; break;
         }
     }
     float kill_hp = 20.0f + kill * 160.0f;
     master_lp = lp; master_hp = hp > kill_hp ? hp : kill_hp;
     crush_amt = crush; throw_amt = thr; drive_amt = drv; kill_amt = kill; riser_amt = riser; gate_amt = gate;
-    drum_decay_mul = decay; pitch_add = pitch + (float)ifloor(riser * riser * 12.0f);
+    drum_decay_mul = decay; pitch_add = (float)ifloor(riser * riser * 12.0f);
     roll_zone = (uint8_t)roll; roll_pitch = rp; density = dens; swing_amount = swing;
-    acid_cut_add = acut; acid_res_add = ares; acid_env_add = aenv;
+    acid_cut_add = acut; acid_res_add = ares; acid_env_add = aenv; acid_drive_add = adrv;
+    kick_tune_add = ktune; kick_drive_add = drv; rumble_boost = rboost;
     for (unsigned t = 0; t < CJ_TRACKS; ++t) {
         float target = (cj.mute & (1U << t)) ? 0.0f : p01(cj.level[t]);
-        if (t == T_KICK || t == T_ACID) target *= 1.0f - kill;
+        if (t == T_KICK || t == T_ACID || t == T_RMBL) target *= 1.0f - kill;
         track_gain[t] += (target - track_gain[t]) * 0.25f;   /* per block: ~10 ms */
     }
 }
@@ -1197,7 +1028,6 @@ void cj_dsp_init(void)
 {
     memset(&acid, 0, sizeof acid);
     memset(voice, 0, sizeof voice);
-    memset(ks_line, 0, sizeof ks_line);
     memset(delay_l, 0, sizeof delay_l);
     memset(delay_r, 0, sizeof delay_r);
     memset(drums, 0, sizeof drums);

@@ -10,40 +10,43 @@ The original upstream README is kept as [README.upstream.md](README.upstream.md)
 
 ## The groovebox
 
+Hard techno first: kick, rumble and bass carry everything; hats, clap and percussion sit around them; one lead if any.
+
 **Tracks** (each lane on the screen has its own colour):
 
 | # | Track | Sound |
 |---|-------|-------|
-| 1 | KICK | Synthesized sine kick with pitch sweep, click and drive |
+| 1 | KICK | Synthesized kick: pitch sweep, click, heavy drive |
 | 2 | CLAP | Three-burst clap. It also turns into the snare roll for builds |
 | 3 | HAT | Six-oscillator metallic closed hat. It chokes the open hat |
 | 4 | OHAT | Open hat |
 | 5 | PERC | FM percussion, pitched per step |
-| 6 | RIDE | Metallic ride or shaker |
-| 7 | ACID | The 303-style mono bass: ladder filter, accent, slide |
-| 8 | SYNTH | Chord stabs, pads or arps on NEON (supersaw), FOLD (west coast) or STRING (Karplus-Strong) |
+| 6 | RMBL | Rumble: a driven, double low-passed thump on the 16ths after the kick |
+| 7 | BASS | The 303-style mono bass: rolling 16ths, offbeat or acid lines |
+| 8 | LEAD | One hoover/supersaw lead: stabs, holds or an arp |
 
-**Presets** (HOME): WAREHOUSE, ACID RAIN, DUB CHORDS, HARDGROOVE, MINIMAL, INDUSTRIAL, RAVE STABS, DEEP STRINGS.
+**Presets** (HOME): HARD RUMBLE, ACID HARD, ROLLING, INDUSTRIAL, SCHRANZ, HOOVER, DARK TUNNEL, BOUNCE (140-155 BPM).
 Each one sets the tempo, the sounds, the generator style and its **four macro knobs**. Loading a preset writes an
 8-pattern mini song: patterns 1-4 progress, 5 is a breakdown, 6 is a build with a snare roll, and 7-8 are the peak.
 
-**Macros** on KNOB 1-4. Each preset picks four of these:
+**Macros** on KNOB 1-4. They are speed-sensitive: a slow turn is fine-grained, and a fast spin sweeps the whole
+range in about one turn. Each preset picks four of these:
 
 | Macro | What it does |
 |-------|--------------|
+| BUILD | One-knob drop: high-pass, snare roll, faster roll, riser, then silence at the top. Let go for the drop |
+| RUMBLE | More, longer, dirtier rumble |
+| SQUELCH | Bass cutoff, resonance, envelope and distortion together |
+| DRIVE | Master and kick distortion |
 | FILTER | DJ filter: low-pass to the left, high-pass to the right |
-| HIPASS | High-pass sweep |
 | ROLL | Snare roll at 1/8, 1/16, 1/32 or 1/48 with rising pitch |
 | CRUSH | Bit and rate crusher |
-| THROW | Delay throw: more send and feedback |
-| ACID | Squelch: cutoff, resonance and envelope amount |
-| DENSITY | Thins out or fills up hats, perc and ride |
-| DRIVE | Master saturation |
-| KILL | Kick and bass kill for the drop |
-| RISER | Noise riser with rising synth pitch |
-| GATE | 16th-note trance gate on the synth |
+| THROW | Delay throw |
+| DENSITY | Thins out or fills up hats and perc |
+| KILL | Kick, rumble and bass kill |
+| GATE | 16th-note gate on the lead |
+| KICK | Kick pitch and punch |
 | DECAY | Longer or shorter drums |
-| PITCH | Transposes the melodic tracks |
 | SWING | Swing amount |
 
 ## Controls
@@ -67,7 +70,7 @@ Each one sets the tempo, the sounds, the generator style and its **four macro kn
 | REC | Record from the keys into the selected track, quantized to the step |
 | SELECT encoder | Next or previous track |
 
-External MIDI notes play the selected melodic track (or ACID). MIDI Start and Stop run the sequencer.
+External MIDI notes play the selected melodic track (or BASS). MIDI Start and Stop run the sequencer.
 Groovebox state lives in RAM. It survives leaving and re-entering the mode, but not a power cycle.
 
 ## How it fits: a RAM overlay
@@ -84,7 +87,7 @@ therefore works in two parts:
 
    To make room, a few one-time board init functions are built for size instead of speed. The image is
    **64 bytes smaller than stock**.
-2. **The Calmy Jane overlay** ([calmyjane/](calmyjane)): 42 KiB of code plus a 13 KiB IMA-ADPCM greeting. It is linked on its own at the address of a 112 KiB RAM buffer in
+2. **The Calmy Jane overlay** ([calmyjane/](calmyjane)): 36 KiB of code plus a 13 KiB IMA-ADPCM greeting. It is linked on its own at the address of a 112 KiB RAM buffer in
    the firmware. It is stored in a reserved 64 KiB strip of the user Flash, `[450560, 516096)`, directly below the
    DX7 voice library.
 
