@@ -4,7 +4,7 @@
 #   .\tools\calmyjane\Install-Overlay.ps1 -Identify   # just report what is connected
 # Close the workbench page and other MIDI software first: Windows MIDI ports
 # can only be opened by one program at a time.
-param([switch]$Identify, [string]$Blob, [string]$Port = 'FM-1')
+param([switch]$Identify, [string]$Blob, [string]$Port = 'USB-Midi')
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 if (!('CalmVaveTool' -as [type])) { Add-Type -Path (Join-Path $PSScriptRoot 'CalmVaveTool.cs') }

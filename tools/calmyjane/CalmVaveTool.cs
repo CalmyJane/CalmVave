@@ -57,6 +57,22 @@ public static class CalmVaveTool
 
     public static Action<string> Log = Console.WriteLine;
 
+    /* Input/output pairs with identical names, as the workbench pairs them. */
+    static List<Tuple<string, int, int>> PortPairs()
+    {
+        var ins = new List<string>(); var outs = new List<string>();
+        for (uint i = 0; i < midiInGetNumDevs(); i++) { var c = new MIDIINCAPS(); midiInGetDevCaps((UIntPtr)i, ref c, (uint)Marshal.SizeOf(c)); ins.Add(c.szPname ?? ""); }
+        for (uint i = 0; i < midiOutGetNumDevs(); i++) { var c = new MIDIOUTCAPS(); midiOutGetDevCaps((UIntPtr)i, ref c, (uint)Marshal.SizeOf(c)); outs.Add(c.szPname ?? ""); }
+        var pairs = new List<Tuple<string, int, int>>();
+        for (int i = 0; i < ins.Count; i++)
+        {
+            int o = outs.FindIndex(n => n == ins[i]);
+            if (o >= 0 && outs.Count(n => n == ins[i]) == 1 && ins.Count(n => n == ins[i]) == 1) pairs.Add(Tuple.Create(ins[i], i, o));
+        }
+        return pairs;
+    }
+    public static string ListPorts() { return string.Join("; ", PortPairs().Select(t => t.Item1)); }
+
     sealed class Port : IDisposable
     {
         IntPtr hin, hout;
@@ -68,7 +84,9 @@ public static class CalmVaveTool
         readonly Queue<byte[]> received = new Queue<byte[]>();
         int next;
 
-        public Port(string match)
+        public Port(string match) : this(Find(match)) { }
+        Port(int[] ids) : this(ids[0], ids[1]) { }
+        static int[] Find(string match)
         {
             int inId = -1, outId = -1;
             for (uint i = 0; i < midiInGetNumDevs(); i++)
@@ -82,6 +100,10 @@ public static class CalmVaveTool
                 if (c.szPname.IndexOf(match, StringComparison.OrdinalIgnoreCase) >= 0) { if (outId >= 0) throw new Exception("More than one MIDI output matches '" + match + "'"); outId = (int)i; }
             }
             if (inId < 0 || outId < 0) throw new Exception("FM-1 MIDI ports not found (looking for '" + match + "'). Is it connected and not open in another app?");
+            return new[] { inId, outId };
+        }
+        public Port(int inId, int outId)
+        {
             Check(midiInOpen(out hin, (uint)inId, IntPtr.Zero, IntPtr.Zero, 0), "midiInOpen (port busy in another app?)");
             Check(midiOutOpen(out hout, (uint)outId, IntPtr.Zero, IntPtr.Zero, 0), "midiOutOpen (port busy in another app?)");
             for (int i = 0; i < 32; i++)
@@ -324,5 +346,182 @@ public static class CalmVaveTool
             }
             Log("CalmVave overlay installed. Hold OCT- and OCT+ for one second.");
         }
+    }
+
+    // ===== Firmware update: a direct port of Updater in sdk/WebUpdate.js =====
+    // Package parsing stays in M-VAVE's JavaScript (extract_update.mjs); this
+    // only runs the device-driven transfer loop the workbench runs.
+    static readonly System.Text.RegularExpressions.Regex LoaderNames =
+        new System.Text.RegularExpressions.Regex("fm.?1|felucca|sloop|clipper|ota|sinco|usb.?midi|composite", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    static bool OpenIdentity(string v) { return System.Text.RegularExpressions.Regex.IsMatch(v ?? "", "^(FM1_OFFICIAL_OPEN|FM1_COMMUNITY_\\d+|FM-1_8\\d{6})$"); }
+
+    static Tuple<byte, byte[]> ParseUpdate(byte[] m)
+    {
+        if (m == null || m.Length < 10 || m.Length > 608 || m[0] != 0xF0 || m[m.Length - 1] != 0xF7) return null;
+        var raw = new List<byte>(); int bits = 0, value = 0;
+        for (int i = 1; i < m.Length - 1; i++)
+        {
+            if (m[i] > 127) return null;
+            value |= m[i] << bits; bits += 7;
+            if (bits >= 8) { raw.Add((byte)(value & 255)); value >>= 8; bits -= 8; }
+        }
+        if (bits >= 7 || value != 0 || raw.Count < 7 || raw[0] != 0 || raw[1] != 89) return null;
+        if ((raw[3] | raw[4] << 8 | raw[5] << 16) != raw.Count - 7) return null;
+        int sum = 0; for (int i = 6; i < raw.Count; i++) sum = (sum + raw[i]) & 255;
+        if (sum != 255) return null;
+        return Tuple.Create(raw[2], raw.Skip(6).Take(raw.Count - 7).ToArray());
+    }
+    static byte[] UpdateQuery(Port p, byte command, byte[] payload, int ms)
+    {
+        p.Drain(); p.Send(UpdateFrame(command, payload));
+        var until = DateTime.UtcNow.AddMilliseconds(ms);
+        while (DateTime.UtcNow < until)
+        {
+            var r = ParseUpdate(p.Receive(50));
+            if (r != null && r.Item1 == command) return r.Item2;
+        }
+        return null;
+    }
+    static string UpdateIdentity(Port p)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            var r = UpdateQuery(p, 17, new byte[0], 750);
+            if (r != null)
+            {
+                if (r.Length != 27) throw new Exception("Invalid identity reply");
+                return Encoding.ASCII.GetString(r).Split('\0')[0];
+            }
+        }
+        return null;
+    }
+    static Port Discover(out string identity)
+    {
+        identity = null; Port found = null;
+        foreach (var pair in PortPairs())
+        {
+            if (!LoaderNames.IsMatch(pair.Item1) || pair.Item1.IndexOf("focusrite", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+            Port p;
+            try { p = new Port(pair.Item2, pair.Item3); } catch { continue; }
+            string id = null;
+            try { id = UpdateIdentity(p); } catch { }
+            if (id == null) { p.Dispose(); continue; }
+            if (found != null) { p.Dispose(); found.Dispose(); throw new Exception("More than one possible FM-1 found; disconnect the others."); }
+            found = p; identity = id;
+            Log("  found '" + pair.Item1 + "' identity " + id);
+        }
+        return found;
+    }
+    static Port WaitFor(string wanted, bool anyLoader)
+    {
+        var end = DateTime.UtcNow.AddSeconds(40);
+        while (DateTime.UtcNow < end)
+        {
+            string id;
+            Port p = null;
+            try { p = Discover(out id); } catch (Exception e) { if (e.Message.StartsWith("More than one")) throw; id = null; }
+            if (p != null)
+            {
+                if (id == wanted || (anyLoader && id.StartsWith("ota-", StringComparison.OrdinalIgnoreCase))) return p;
+                p.Dispose();
+            }
+            Thread.Sleep(600);
+        }
+        throw new Exception("Timed out waiting for the device to reconnect as " + wanted + ". Re-run the flash command: it resumes from the loader.");
+    }
+    struct Capability { public int Family, State; public string Build; }
+    static Capability ReadCapability(Port p)
+    {
+        var d = UpdateQuery(p, 49, new byte[0], 1500);
+        if (d == null) throw new Exception("No capability reply");
+        if (d.Length != 47 || Encoding.ASCII.GetString(d, 0, 4) != "FMC1" || d[4] != 1 || d[5] > 7 || (d[8] | d[9] << 8) != 512 || Get32(d, 10) != 1048576 || d[7] != 1)
+            throw new Exception("Device update protocol mismatch");
+        return new Capability { Family = d[5], State = d[6], Build = string.Concat(d.Skip(14).Take(32).Select(b => b.ToString("x2"))) };
+    }
+    static readonly byte[] EnterUpdate = { 0xF0, 0x22, 0x24, 0x35, 0x7F, 0xF7 };
+    static readonly byte[] Success = Encoding.ASCII.GetBytes("success\0");
+    static void Serve(Port p, byte[] image, uint finish, int idleMs, string phase)
+    {
+        var covered = new bool[image.Length]; int total = 0, lastPct = -1;
+        var started = DateTime.UtcNow; var last = started;
+        for (;;)
+        {
+            if ((DateTime.UtcNow - started).TotalMilliseconds > Math.Max(idleMs * 3, 120000)) throw new Exception(phase + ": exceeded the maximum time");
+            if ((DateTime.UtcNow - last).TotalMilliseconds > idleMs) throw new Exception(phase + ": device stopped requesting data");
+            var r = ParseUpdate(p.Receive(250));
+            if (r == null || r.Item1 != 48 || r.Item2.Length != 8) continue;
+            var d = r.Item2;
+            uint address = Get32(d, 1); int bytes = d[5] | d[6] << 8 | d[7] << 16;
+            if (bytes <= 0 || bytes > 512) throw new Exception("Invalid request length");
+            if (address == 0xE0000000U || address == 0xF0000000U)
+            {
+                if (address != finish || bytes != 8) throw new Exception("Device update phase mismatch");
+                p.Send(UpdateFrame(48, d.Concat(Success).ToArray()));
+                var end = DateTime.UtcNow.AddMilliseconds(600);
+                while (DateTime.UtcNow < end)
+                {
+                    var again = ParseUpdate(p.Receive(100));
+                    if (again != null && again.Item1 == 48 && again.Item2.Length == 8 && Get32(again.Item2, 1) == finish && (again.Item2[5] | again.Item2[6] << 8 | again.Item2[7] << 16) == 8)
+                        p.Send(UpdateFrame(48, again.Item2.Concat(Success).ToArray()));
+                }
+                Log("  " + phase + " done");
+                return;
+            }
+            if (address > image.Length || bytes > image.Length - address) throw new Exception("Device read outside the package");
+            last = DateTime.UtcNow;
+            var payload = new byte[8 + bytes];
+            Array.Copy(d, payload, 8); Array.Copy(image, (int)address, payload, 8, bytes);
+            p.Send(UpdateFrame(48, payload));
+            for (long i = address; i < address + bytes; i++) if (!covered[i]) { covered[i] = true; total++; }
+            int pct = (int)(total * 100L / image.Length);
+            if (pct / 10 != lastPct / 10) { Log("  " + phase + " " + pct + "%"); lastPct = pct; }
+        }
+    }
+
+    public static void FlashFirmware(string imagePath, string product, string loaderIdentity, int family, string buildId)
+    {
+        byte[] image = File.ReadAllBytes(imagePath);
+        string identity;
+        Port p = Discover(out identity);
+        if (p == null) throw new Exception("No FM-1 answered. Ports: " + ListPorts());
+        try
+        {
+            string mode;
+            if (identity == loaderIdentity || identity.StartsWith("ota-", StringComparison.OrdinalIgnoreCase)) mode = "loader";
+            else if (identity == "FM-1_015") mode = "legacy";       /* stock V15: the workbench's force/migration route */
+            else if (identity == product || OpenIdentity(identity))
+            {
+                mode = "tagged";
+                var cap = ReadCapability(p);
+                if (cap.Family != family || cap.State != 0) throw new Exception("Device family/state mismatch");
+                if (cap.Build == buildId) { Log("Device already runs this exact build."); return; }
+                int n = image.Length;
+                var tag = Enumerable.Range(0, 32).Select(i => Convert.ToByte(buildId.Substring(i * 2, 2), 16));
+                var ack = UpdateQuery(p, 50, new byte[] { 1, (byte)cap.Family, (byte)n, (byte)(n >> 8), (byte)(n >> 16), (byte)(n >> 24) }.Concat(tag).ToArray(), 1500);
+                if (ack == null || ack.Length != 1 || ack[0] != 0) throw new Exception("Device rejected this firmware package");
+            }
+            else throw new Exception("Unknown firmware identity '" + identity + "'; not flashing.");
+            Log("Device " + identity + ", update route: " + mode);
+            if (mode != "loader")
+            {
+                if (UpdateIdentity(p) != identity) throw new Exception("Device identity changed; reconnect and retry");
+                Log("Preparing the update loader...");
+                p.Send(EnterUpdate);
+                Serve(p, image, 0xE0000000U, 10000, "loader");
+                p.Dispose(); p = null;
+                Log("Waiting for the loader to re-enumerate...");
+                p = WaitFor(loaderIdentity, true);
+            }
+            Log("Writing firmware...");
+            p.Send(EnterUpdate);
+            Serve(p, image, 0xF0000000U, 180000, "firmware");
+            p.Dispose(); p = null;
+            Log("Rebooting, waiting for " + product + "...");
+            p = WaitFor(product, false);
+            var after = ReadCapability(p);
+            if (after.Family != family || after.Build != buildId || after.State != 0) throw new Exception("Device restarted but the firmware build does not match");
+            Log("Firmware verified: " + product + " build " + buildId.Substring(0, 16));
+        }
+        finally { if (p != null) p.Dispose(); }
     }
 }
