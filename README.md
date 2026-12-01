@@ -57,36 +57,67 @@ External MIDI notes play the current synth while the mode is active, and MIDI St
 Calmy Jane settings and patterns live in RAM. They survive leaving and re-entering the mode, but not a power cycle,
 because the stock firmware already uses the whole user Flash partition.
 
-## How it hooks in
+## How it fits: a RAM overlay
 
-All new code is in [app/calmyjane/](app/calmyjane). The stock firmware only changes in four places:
+M-VAVE's open firmware fills the FM-1's 1 MiB Flash almost exactly: the stock image leaves **345 bytes** free. The
+closed engine library also hardcodes the user-Flash layout, so the partition can't be resized safely. CalmVave
+therefore works in two parts:
 
-- [app/board/audio.c](app/board/audio.c): the audio interrupt renders `cj_render()` instead of the stock engine while the mode is active.
-- [app/screen.c](app/screen.c): the panel loop calls `cj_panel_hook()`, which detects the gesture and takes over the panel. On return it forces a full stock repaint.
-- [app/midi_router.c](app/midi_router.c): MIDI input goes to the mode while it is active.
-- [web/engine/Simulator.c](web/engine/Simulator.c): the browser simulator uses the same audio switch.
+1. **The firmware image** ([app/cj_host.c](app/cj_host.c)) is stock FM1 Open plus a tiny loader and four hooks:
+   - the audio interrupt ([app/board/audio.c](app/board/audio.c)),
+   - the panel loop ([app/screen.c](app/screen.c)),
+   - MIDI routing ([app/midi_router.c](app/midi_router.c)),
+   - the browser simulator ([web/engine/Simulator.c](web/engine/Simulator.c)).
 
-The DSP is libm-free and has no doubles. Every audio-path function is placed in internal SRAM (`FM1_AUDIO_CODE`),
-as the SDK requires for code that runs during Flash writes.
+   To make room, a few one-time board init functions are built for size instead of speed. The image is
+   **64 bytes smaller than stock**.
+2. **The Calmy Jane overlay** ([calmyjane/](calmyjane)) is linked on its own at the address of a 112 KiB RAM buffer in
+   the firmware. It is stored in a reserved 64 KiB strip of the user Flash, `[450560, 516096)`, directly below the
+   DX7 voice library.
 
-The greeting is generated with Windows speech synthesis by
-[tools/calmyjane/make_sample.ps1](tools/calmyjane/make_sample.ps1). It is stored as 16 kHz µ-law, about 26 KB.
+When you hold the gesture, the loader copies the overlay into RAM, checks its CRC and hands it the panel, the audio
+path and MIDI. Every call between the two parts goes through function pointers ([app/cj_host.h](app/cj_host.h)), so
+link-time optimisation in the firmware can't break the calling convention. If no valid overlay is present, the
+gesture does nothing and the FM-1 behaves exactly like stock.
 
-## Build and test
+The greeting stays in Flash. It is read through the same memory-mapped window the stock sampler streams from inside
+its audio interrupt. The DSP is libm-free and has no doubles.
+
+**Trade-off:** sample banks can use up to **380,928 bytes (~16.6 s)** instead of ~19.5 s. A larger bank written from the
+workbench overwrites the overlay. The mode then simply stops opening until you reinstall it.
+
+## Build
 
 ```powershell
-# Browser simulator (WASI SDK 27)
-$env:FM1_WASI_SDK = 'C:\path\to\wasi-sdk-27.0-x86_64-windows'
-.\tools\Build-Web.ps1 -LocalPreview      # -> build/preview/index.html
-node tools/calmyjane/simtest.mjs          # headless test: screenshots + WAVs in build/simtest
-
-# Firmware (JieLi toolchain 2.5.3, see README.upstream.md)
+# Firmware (JieLi toolchain 2.5.3 in C:\JL; see README.upstream.md)
 .\sdk\Build.ps1 -FirmwareOnly -Toolchain 'C:\JL\pi32'   # -> build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc
+# Overlay, linked against that exact firmware build
+.\tools\calmyjane\Build-Overlay.ps1                      # -> build/calmyjane/calmyjane.blob
+
+# Browser simulator (WASI SDK 27) and headless test: screenshots + WAVs in build/simtest
+$env:FM1_WASI_SDK = 'C:\path\to\wasi-sdk-27.0-x86_64-windows'
+.\tools\Build-Web.ps1 -LocalPreview
+node tools/calmyjane/simtest.mjs
 ```
 
-Flash the `.fwsc` with the FM1 workbench or another FM-1 updater over USB-MIDI. M-VAVE's own updater
-(https://www.m-vave.com/download) always restores the original V15 firmware. **Flashing is at your own risk.**
-Back up your projects, voices and samples first.
+The JieLi installer refuses to run without CodeBlocks. You can unpack it instead with
+[innoextract](https://github.com/dscharrer/innoextract): `innoextract -d out 2.5.3.exe`, then move `out\C$\JL` to
+`C:\JL`. The build checks the toolchain's hashes either way.
+
+## Install on an FM-1
+
+**Flashing is at your own risk.** Back up projects, DX7 voices and samples first. M-VAVE's updater
+(https://www.m-vave.com/download) restores the original V15 firmware.
+
+1. **Firmware:** open the CalmVave workbench page (`build/official-web/FM1-Official-Open-Source.html`, built with
+   `build.bat --package`) in Chrome. Choose *Device update* and install. A stock V15 unit needs the force/migration
+   confirmation that the page asks for.
+2. **Overlay:** close the workbench page so it releases the MIDI port, then run
+   `.\tools\calmyjane\Install-Overlay.ps1`. It backs up your sample bank to `build/calmyjane/backups`, writes the
+   overlay, and puts the bank back, using only the stock sample-transfer commands.
+3. Hold **OCT-** and **OCT+** for one second.
+
+Re-run step 2 after every firmware rebuild, because the overlay is linked against the exact firmware it runs with.
 
 ## License
 

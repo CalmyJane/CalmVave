@@ -3,7 +3,7 @@
 #include "fm_patch.h"
 #include "version.h"
 #include "fm1_engine_control.h"
-#include "calmyjane/cj.h"
+#include "cj_host.h"
 #include <string.h>
 enum {
     BACK = 0x0000,

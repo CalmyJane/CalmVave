@@ -129,7 +129,7 @@ static FM1_AUDIO_CODE void fm1_input_tick(void)
     fm1_scan_queue(next==10?0:next+1);
     if(column==10)fm1_scan_decode();
 }
-static void fm1_input_init(void)
+static __attribute__((cold, minsize)) void fm1_input_init(void)
 {
     memset(&fm1_in,0,sizeof fm1_in);memset(fm1_in.phase,255,sizeof fm1_in.phase);
     const uint32_t a_in=1u|(15u<<5),a_out=(1u<<1)|(1u<<3)|(1u<<4)|(3u<<9),h_out=(1u<<6)|(1u<<9);

@@ -15,7 +15,18 @@
 #define INV_SR (1.0f / 44100.0f)
 #define PI 3.14159265f
 
+#define CJ_HELLO_RATE 16000
+#ifdef CJ_OVERLAY
+/* On hardware the greeting stays in Flash, read through the same mapped
+ * window the stock sampler streams from inside its audio interrupt. */
+static const uint8_t *cj_hello_ulaw;
+static unsigned cj_hello_samples;
+void cj_hello_set(const uint8_t *ulaw, unsigned samples) { cj_hello_ulaw = ulaw; cj_hello_samples = ulaw ? samples : 0; }
+#define CJ_HELLO_SAMPLES cj_hello_samples
+#else
 #include "cj_hello.inc"
+void cj_hello_set(const uint8_t *ulaw, unsigned samples) { (void)ulaw; (void)samples; }
+#endif
 
 /* ------------------------------------------------------------------ math */
 CJ_INLINE int ifloor(float x) { int i = (int)x; return x < (float)i ? i - 1 : i; }
@@ -721,10 +732,12 @@ CJ_INLINE void seq_sample(void)
 }
 
 /* ---------------------------------------------------------- delay + fx */
-enum { DELAY_LEN = 16384 };
+/* The delay line runs at half the sample rate (22.05 kHz): same 0.37 s of
+ * maximum time in half the RAM. Repeats are low-passed anyway. */
+enum { DELAY_LEN = 8192 };
 static int16_t delay_l[DELAY_LEN], delay_r[DELAY_LEN];
 static unsigned delay_pos;
-static float delay_lp_l, delay_lp_r, delay_time;
+static float delay_lp_l, delay_lp_r, delay_time, delay_prev_l, delay_prev_r;
 static float crush_hold_l, crush_hold_r, crush_phase;
 static const float delay_beats[8] FM1_AUDIO_DATA = {0.125f, 0.25f, 1.0f / 6.0f, 0.5f, 0.75f, 0.75f, 1.0f, 1.5f};
 
@@ -736,25 +749,31 @@ static FM1_AUDIO_CODE void fx_render(unsigned frames)
         float fb = p01(cj.fx[1]) * 0.92f;
         unsigned t = cj.fx[0] & 7U;
         float beats = t == 5 ? 0.75f : delay_beats[t];
-        float target = SR * 60.0f / (float)cj.tempo * beats;
+        float target = SR * 0.5f * 60.0f / (float)cj.tempo * beats;   /* half-rate samples */
         if (target > DELAY_LEN - 2) target = DELAY_LEN - 2;
         if (delay_time <= 0.0f) delay_time = target;
-        for (unsigned n = 0; n < frames; ++n) {
-            delay_time += (target - delay_time) * 0.0005f;
+        for (unsigned n = 0; n + 1U < frames; n += 2U) {
+            delay_time += (target - delay_time) * 0.001f;
             unsigned d = (unsigned)delay_time;
             unsigned r = (delay_pos + DELAY_LEN - d) & (DELAY_LEN - 1U);
             float wl = (float)delay_l[r] * (1.0f / 16384.0f);
             float wr = (float)delay_r[r] * (1.0f / 16384.0f);
-            delay_lp_l += (wl - delay_lp_l) * 0.45f;
-            delay_lp_r += (wr - delay_lp_r) * 0.45f;
-            /* Ping-pong: each side feeds the other. */
-            float in_l = clampf(out_l[n] + delay_lp_r * fb, -1.9f, 1.9f);
+            delay_lp_l += (wl - delay_lp_l) * 0.6f;
+            delay_lp_r += (wr - delay_lp_r) * 0.6f;
+            /* Ping-pong: each side feeds the other. Input is the pair average. */
+            float dry = (out_l[n] + out_l[n + 1U]) * 0.5f;
+            float in_l = clampf(dry + delay_lp_r * fb, -1.9f, 1.9f);
             float in_r = clampf(delay_lp_l * fb, -1.9f, 1.9f);
             delay_l[delay_pos] = (int16_t)(in_l * 16384.0f);
             delay_r[delay_pos] = (int16_t)(in_r * 16384.0f);
             delay_pos = (delay_pos + 1U) & (DELAY_LEN - 1U);
-            out_l[n] += wl * mix;
-            out_r[n] += wr * mix;
+            /* Linear interpolation back up to the full rate. */
+            out_l[n] += (delay_prev_l + wl) * 0.5f * mix;
+            out_r[n] += (delay_prev_r + wr) * 0.5f * mix;
+            out_l[n + 1U] += wl * mix;
+            out_r[n + 1U] += wr * mix;
+            delay_prev_l = wl;
+            delay_prev_r = wr;
         }
     } else delay_time = 0.0f;
     if (crush > 0.0f) {
@@ -775,7 +794,7 @@ static FM1_AUDIO_CODE void fx_render(unsigned frames)
 }
 
 /* ------------------------------------------------------------ greeting */
-static int16_t ulaw_table[256] FM1_AUDIO_DATA;
+static int16_t ulaw_table[256]; /* RAM bss, filled at init */
 static float hello_pos;
 static unsigned hello_active;
 
@@ -826,6 +845,10 @@ static FM1_AUDIO_CODE void handle_events(void)
 
 FM1_AUDIO_CODE void cj_render(int32_t *output)
 {
+    if (!audio_on) {
+        for (unsigned n = 0; n < FM1_BLOCK_WORDS; ++n) output[n] = 0;
+        return;
+    }
     handle_events();
     for (unsigned n = 0; n < FM1_BLOCK_FRAMES; ++n) out_l[n] = out_r[n] = 0.0f;
     /* Sequencer events land on 32-frame (0.7 ms) boundaries. */

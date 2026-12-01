@@ -2,8 +2,7 @@
  * CalmVave: Calmy Jane panel. Entry gesture, greeting splash, synth menu,
  * parameter pages and the step sequencer editor. Control task only. */
 #include "cj_int.h"
-#include "instrument.h"
-#include "fm1_engine_control.h"
+#define CJ_SMALL __attribute__((minsize))
 #include <string.h>
 
 /* Stock panel button order (see screen.c). */
@@ -72,7 +71,7 @@ static const uint8_t punctuation[][6] = {
     {3, 0x10, 0x30, 0x7f, 0x02, 0x04}, /* note glyph */
 };
 
-static void fill(int x, int y, int w, int h, uint16_t color)
+CJ_SMALL static void fill(int x, int y, int w, int h, uint16_t color)
 {
     if (w <= 0 || h <= 0) return;
     int top = (int)band_top, bottom = top + ROWS;
@@ -84,13 +83,13 @@ static void fill(int x, int y, int w, int h, uint16_t color)
         for (int c = x0; c < x1; ++c) *p++ = color;
     }
 }
-static void pixel(int x, int y, uint16_t color) { fill(x, y, 1, 1, color); }
-static void frame_rect(int x, int y, int w, int h, uint16_t color)
+CJ_SMALL static void pixel(int x, int y, uint16_t color) { fill(x, y, 1, 1, color); }
+CJ_SMALL static void frame_rect(int x, int y, int w, int h, uint16_t color)
 {
     fill(x, y, w, 1, color); fill(x, y + h - 1, w, 1, color);
     fill(x, y, 1, h, color); fill(x + w - 1, y, 1, h, color);
 }
-static const uint8_t *glyph(char ch)
+CJ_SMALL static const uint8_t *glyph(char ch)
 {
     static const uint8_t blank[5] = {0};
     if (ch >= 'a' && ch <= 'z') ch = (char)(ch - 'a' + 'A');
@@ -101,7 +100,7 @@ static const uint8_t *glyph(char ch)
     return blank;
 }
 /* Text with an optional background (TRANSPARENT keeps what is below). */
-static void text(int x, int y, const char *s, unsigned scale, uint16_t color, uint16_t background)
+CJ_SMALL static void text(int x, int y, const char *s, unsigned scale, uint16_t color, uint16_t background)
 {
     int h = 7 * (int)scale, w = 6 * (int)scale;
     if (y >= (int)band_top + ROWS || y + h <= (int)band_top) return;
@@ -117,12 +116,12 @@ static void text(int x, int y, const char *s, unsigned scale, uint16_t color, ui
         }
     }
 }
-static int text_width(const char *s, unsigned scale) { return (int)strlen(s) * 6 * (int)scale; }
-static void text_center(int cx, int y, const char *s, unsigned scale, uint16_t color)
+CJ_SMALL static int text_width(const char *s, unsigned scale) { return (int)strlen(s) * 6 * (int)scale; }
+CJ_SMALL static void text_center(int cx, int y, const char *s, unsigned scale, uint16_t color)
 {
     text(cx - (text_width(s, scale) - (int)scale) / 2, y, s, scale, color, TRANSPARENT);
 }
-static void line(int x0, int y0, int x1, int y1, uint16_t color)
+CJ_SMALL static void line(int x0, int y0, int x1, int y1, uint16_t color)
 {
     int dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
     int dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
@@ -135,12 +134,12 @@ static void line(int x0, int y0, int x1, int y1, uint16_t color)
         if (e2 <= dx) { err += dx; y0 += sy; }
     }
 }
-static uint16_t dim_color(uint16_t c)
+CJ_SMALL static uint16_t dim_color(uint16_t c)
 {
     unsigned r = (c >> 11) & 31U, g = (c >> 5) & 63U, b = c & 31U;
     return (uint16_t)(((r / 4U) << 11) | ((g / 4U) << 5) | (b / 4U));
 }
-static void number(char *out, int value)
+CJ_SMALL static void number(char *out, int value)
 {
     char tmp[12];
     unsigned n = 0, v = (unsigned)(value < 0 ? -value : value);
@@ -149,7 +148,7 @@ static void number(char *out, int value)
     while (n) *out++ = tmp[--n];
     *out = 0;
 }
-static void note_name(int midi, char *out)
+CJ_SMALL static void note_name(int midi, char *out)
 {
     static const char *const names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     if (midi < 0) midi = 0;
@@ -158,7 +157,7 @@ static void note_name(int midi, char *out)
 }
 
 /* --------------------------------------------------------- parameters */
-static const struct cj_param *page_param(unsigned col, unsigned *value_index, uint8_t **store)
+CJ_SMALL static const struct cj_param *page_param(unsigned col, unsigned *value_index, uint8_t **store)
 {
     const struct cj_engine_desc *e = &cj_engines[cj.engine];
     unsigned index;
@@ -170,7 +169,7 @@ static const struct cj_param *page_param(unsigned col, unsigned *value_index, ui
     *value_index = index;
     return &e->param[index];
 }
-static void param_value(const struct cj_param *p, unsigned v, char *out)
+CJ_SMALL static void param_value(const struct cj_param *p, unsigned v, char *out)
 {
     switch (p->kind) {
     case CJ_LIST: strcpy(out, p->names[v <= p->max ? v : 0]); break;
@@ -184,29 +183,29 @@ static void param_value(const struct cj_param *p, unsigned v, char *out)
     default: number(out, (int)v); break;
     }
 }
-static int accelerate(int delta, unsigned max)
+CJ_SMALL static int accelerate(int delta, unsigned max)
 {
     int a = delta < 0 ? -delta : delta;
     if (max < 32U) return delta;
     return delta * (a >= 3 ? 4 : a == 2 ? 2 : 1);
 }
-static void adjust(uint8_t *value, int delta, unsigned max)
+CJ_SMALL static void adjust(uint8_t *value, int delta, unsigned max)
 {
     int v = (int)*value + delta;
     *value = (uint8_t)(v < 0 ? 0 : v > (int)max ? (int)max : v);
 }
-static void say(const char *message)
+CJ_SMALL static void say(const char *message)
 {
     ui.notice = message;
     ui.notice_until = frame_now + 1500U;
 }
 
 /* ----------------------------------------------------------- sequence */
-static struct cj_pattern *pattern(void) { return &cj.pat[cj.pattern % CJ_PATTERNS]; }
-static unsigned pattern_length(void) { unsigned l = pattern()->length; return l ? l : 16U; }
-static int step_root(void) { return (int)cj_engines[cj.engine].root + cj.root_shift; }
+CJ_SMALL static struct cj_pattern *pattern(void) { return &cj.pat[cj.pattern % CJ_PATTERNS]; }
+CJ_SMALL static unsigned pattern_length(void) { unsigned l = pattern()->length; return l ? l : 16U; }
+CJ_SMALL static int step_root(void) { return (int)cj_engines[cj.engine].root + cj.root_shift; }
 
-static void select_engine(unsigned engine)
+CJ_SMALL static void select_engine(unsigned engine)
 {
     if (engine >= CJ_ENGINES) return;
     cj.engine = (uint8_t)engine;
@@ -215,17 +214,17 @@ static void select_engine(unsigned engine)
     if (ui.edit_page >= cj_engines[engine].edit_pages) ui.edit_page = 0;
     (void)cj_event(CJ_EV_ENGINE, (uint8_t)engine, 0);
 }
-static void release_live_keys(void)
+CJ_SMALL static void release_live_keys(void)
 {
     for (unsigned k = 0; k < 27; ++k)
         if (ui.key_note[k] != 0xff) { (void)cj_event(CJ_EV_NOTE_OFF, ui.key_note[k], 0); ui.key_note[k] = 0xff; }
 }
-static void toggle_play(void)
+CJ_SMALL static void toggle_play(void)
 {
     if (cj.playing) { (void)cj_event(CJ_EV_STOP, 0, 0); say("STOP"); }
     else { (void)cj_event(CJ_EV_START, 0, 0); say("PLAY"); }
 }
-static void record_note(int midi)
+CJ_SMALL static void record_note(int midi)
 {
     struct cj_pattern *p = pattern();
     unsigned length = pattern_length();
@@ -243,7 +242,7 @@ static void record_note(int midi)
     else ui.cursor = (uint8_t)step;
     ui.step_page = (uint8_t)(ui.cursor / 16U);
 }
-static void seq_black_key(unsigned function)
+CJ_SMALL static void seq_black_key(unsigned function)
 {
     struct cj_pattern *p = pattern();
     unsigned length = pattern_length();
@@ -268,7 +267,7 @@ static void seq_black_key(unsigned function)
         break;
     }
 }
-static void seq_step_key(unsigned slot)
+CJ_SMALL static void seq_step_key(unsigned slot)
 {
     struct cj_pattern *p = pattern();
     unsigned length = pattern_length();
@@ -284,7 +283,7 @@ static void seq_step_key(unsigned slot)
 }
 
 /* ------------------------------------------------------------ entering */
-static void enter(uint32_t now)
+CJ_SMALL static void enter(uint32_t now)
 {
     if (!ui.initialised) {
         cj_state_defaults();
@@ -311,7 +310,7 @@ static void enter(uint32_t now)
     ui.splash_until = now + SPLASH_MS;
     ui.frame_running = 0;
 }
-static void leave(void)
+CJ_SMALL static void leave(void)
 {
     release_live_keys();
     (void)cj_event(CJ_EV_STOP, 0, 0);
@@ -322,7 +321,7 @@ static void leave(void)
 }
 
 /* ------------------------------------------------------------ drawing */
-static void draw_header(void)
+CJ_SMALL static void draw_header(void)
 {
     char buf[24];
     const struct cj_engine_desc *e = &cj_engines[cj.engine];
@@ -349,21 +348,21 @@ static void draw_header(void)
     if (cj.keys_transpose) text(200, 0, "TRN", 1, AMBER, TRANSPARENT);
     fill(0, 29, 240, 1, PANEL);
 }
-static void draw_knob(unsigned col, const char *label, const char *value, uint16_t color)
+CJ_SMALL static void draw_knob(unsigned col, const char *label, const char *value, uint16_t color)
 {
     int x = 6 + 59 * (int)col;
     fill(x, 195, 54, 2, color);
     text(x, 200, label, 1, TEXT, TRANSPARENT);
     text(x, 212, value, strlen(value) <= 4 ? 2 : 1, color, TRANSPARENT);
 }
-static void draw_hint(const char *hint)
+CJ_SMALL static void draw_hint(const char *hint)
 {
     const char *show = hint;
     uint16_t color = DIM;
     if (ui.notice && (int32_t)(ui.notice_until - frame_now) > 0) { show = ui.notice; color = AMBER; }
     text(6, 231, show, 1, color, TRANSPARENT);
 }
-static void draw_scope(int y, int h, uint16_t color)
+CJ_SMALL static void draw_scope(int y, int h, uint16_t color)
 {
     frame_rect(6, y, 228, h, PANEL);
     int mid = y + h / 2;
@@ -380,7 +379,7 @@ static void draw_scope(int y, int h, uint16_t color)
         previous = yy;
     }
 }
-static void draw_params(const char *title, unsigned page_index, unsigned page_count)
+CJ_SMALL static void draw_params(const char *title, unsigned page_index, unsigned page_count)
 {
     const struct cj_engine_desc *e = &cj_engines[cj.engine];
     uint16_t color = ui.page == P_FX ? ACCENT : e->color;
@@ -409,7 +408,7 @@ static void draw_params(const char *title, unsigned page_index, unsigned page_co
     }
     draw_scope(126, 64, color);
 }
-static void draw_splash(void)
+CJ_SMALL static void draw_splash(void)
 {
     static const char hello[] = "CALMY JANE";
     static const uint16_t rainbow[] = {0xf800, 0xfbe0, 0xffe0, 0x07e0, 0x07ff, 0x001f, 0xf81f, 0xf810, 0xfd20, 0x07f0};
@@ -432,7 +431,7 @@ static void draw_splash(void)
     text_center(120, 170, "CALMVAVE SYNTH MODE", 1, DIM);
     text_center(120, 190, "HOLD OCT- + OCT+ TO RETURN", 1, PANEL | 0x4208);
 }
-static void draw_menu(void)
+CJ_SMALL static void draw_menu(void)
 {
     char buf[8];
     text(8, 36, "PICK A SYNTH", 2, TEXT, TRANSPARENT);
@@ -465,7 +464,7 @@ static void draw_menu(void)
     param_value(&cj_fx_param[3], cj.fx[3], buf);
     draw_knob(3, "CRUSH", buf, ACCENT);
 }
-static void draw_sequencer(void)
+CJ_SMALL static void draw_sequencer(void)
 {
     const struct cj_engine_desc *e = &cj_engines[cj.engine];
     const struct cj_pattern *p = pattern();
@@ -545,7 +544,7 @@ static void draw_sequencer(void)
         break;
     }
 }
-static void draw_scene(void)
+CJ_SMALL static void draw_scene(void)
 {
     const struct cj_engine_desc *e = &cj_engines[cj.engine];
     if (ui.page == P_SPLASH) { draw_splash(); return; }
@@ -572,7 +571,7 @@ static void draw_scene(void)
 }
 
 /* Render and transfer changed bands; bounded work per control tick. */
-static void paint(uint32_t now)
+CJ_SMALL static void paint(uint32_t now)
 {
     if (!ui.frame_running) {
         if (now - ui.frame_at < 33U) return;
@@ -602,14 +601,14 @@ static void paint(uint32_t now)
     ui.frame_running = 0;
 }
 
-static void set_led(unsigned index, unsigned on)
+CJ_SMALL static void set_led(unsigned index, unsigned on)
 {
     on = on != 0;
     if (ui.led_valid && ui.led[index] == on) return;
     ui.led[index] = (uint8_t)on;
     fm1_led_set(index, (int)on);
 }
-static void update_leds(uint32_t keys, uint32_t now)
+CJ_SMALL static void update_leds(uint32_t keys, uint32_t now)
 {
     unsigned blink = (now / 150U) & 1U;
     set_led(PLAY, cj.playing);
@@ -645,7 +644,7 @@ static void update_leds(uint32_t keys, uint32_t now)
 }
 
 /* -------------------------------------------------------------- input */
-static void handle_keys(uint32_t keys, uint32_t pressed, uint32_t released, unsigned glo_held)
+CJ_SMALL static void handle_keys(uint32_t keys, uint32_t pressed, uint32_t released, unsigned glo_held)
 {
     int key_shift = 12 * ui.octave;
     for (unsigned k = 0; k < 27; ++k) {
@@ -687,7 +686,7 @@ static void handle_keys(uint32_t keys, uint32_t pressed, uint32_t released, unsi
     }
     (void)keys;
 }
-static void handle_knobs(const int16_t *enc)
+CJ_SMALL static void handle_knobs(const int16_t *enc)
 {
     if (ui.page == P_SPLASH) return;
     if (ui.page == P_MENU) {
@@ -761,7 +760,7 @@ static void handle_knobs(const int16_t *enc)
         adjust(&store[index], p->kind == CJ_LIST ? enc[2 + col] : accelerate(enc[2 + col], p->max), p->max);
     }
 }
-static void handle_buttons(uint32_t buttons, uint32_t pressed, uint32_t released)
+CJ_SMALL static void handle_buttons(uint32_t buttons, uint32_t pressed, uint32_t released)
 {
     if (pressed & BUTTON(HOME)) { ui.page = P_MENU; ui.menu = cj.engine; }
     if (pressed & BUTTON(EDIT)) {
@@ -813,7 +812,9 @@ static void handle_buttons(uint32_t buttons, uint32_t pressed, uint32_t released
     }
 }
 
-int cj_panel_hook(const struct fm1_controls *controls)
+/* Panel task. The stock image calls this once the OCT- + OCT+ gesture has
+ * been held; the first call enters the mode, the same gesture leaves it. */
+CJ_SMALL int cj_panel(const struct fm1_controls *controls)
 {
     uint32_t now = fm1_millis();
     const uint32_t both = BUTTON(OCT_DOWN) | BUTTON(OCT_UP);
@@ -824,7 +825,10 @@ int cj_panel_hook(const struct fm1_controls *controls)
     } else ui.combo_since = ui.combo_fired = 0;
 
     if (!ui.active) {
-        if (!toggled) return CJ_STOCK;
+        /* The entry gesture is still held: it must be released before it can
+         * act again as the exit gesture. */
+        ui.combo_since = now | 1U;
+        ui.combo_fired = 1;
         enter(now);
         ui.prev_buttons = controls->buttons;
         ui.prev_keys = controls->keys;
@@ -863,7 +867,7 @@ int cj_panel_hook(const struct fm1_controls *controls)
 
 /* MIDI input while active: notes to the current synth, start/stop to the
  * sequencer. Runs on the routing task, which owns its own event ring. */
-int cj_midi_hook(const uint8_t *m, size_t n)
+CJ_SMALL int cj_midi(const uint8_t *m, size_t n)
 {
     if (!ui.active || !m || !n) return 0;
     unsigned status = m[0] & 0xf0U;

@@ -7,7 +7,7 @@ static FM1_AUDIO_CODE __attribute__((interrupt(""))) void fm1_panel_irq(void)
     REG32(0x10900U) |= 0x4000U;
     if (input_scan) input_scan();
 }
-void fm1_device_start(void (*scan)(void))
+__attribute__((cold, minsize)) void fm1_device_start(void (*scan)(void))
 {
     /* TIMER4: free-running 24 MHz timebase; TIMER5: 10 kHz input scan. */
     REG32(0x10800U) = 0;

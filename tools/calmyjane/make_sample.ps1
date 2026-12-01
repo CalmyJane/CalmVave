@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
 # Regenerate the "Hello Calmy Jane" greeting with Windows speech synthesis,
-# then convert it into app/calmyjane/cj_hello.inc.
+# then convert it into calmyjane/cj_hello.inc.
 param([string]$Voice = 'Microsoft Zira Desktop', [string]$Text = 'Hello, Calmy Jane!')
 $ErrorActionPreference = 'Stop'
 $wav = Join-Path $PSScriptRoot 'hello_raw.wav'

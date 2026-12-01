@@ -10,7 +10,7 @@
 static uint8_t controls_started;
 uint8_t fm1_io_trs_midi_enabled(void) { return 1U; }
 
-void fm1_controls_init(void)
+__attribute__((cold, minsize)) void fm1_controls_init(void)
 {
     if (!controls_started) {
         /* PB1: battery divider; PB6: master potentiometer. */

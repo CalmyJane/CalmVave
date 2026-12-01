@@ -2,6 +2,7 @@
  * CalmVave: synth engine descriptions, defaults and pattern tools.
  * Everything here runs on the control task. */
 #include "cj_int.h"
+#define CJ_SMALL __attribute__((minsize))
 #include <string.h>
 
 static const char *const acid_waves[] = {"SAW", "S>Q", "MIX", "Q<S", "SQR"};
@@ -99,21 +100,21 @@ static const uint8_t scale_steps[CJ_SCALES][12] = {
 struct cj_state cj;
 static uint32_t seed = 0x2545f491U;
 
-uint32_t cj_random(void)
+CJ_SMALL uint32_t cj_random(void)
 {
     seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
     return seed;
 }
-static unsigned chance(unsigned percent) { return cj_random() % 100U < percent; }
+CJ_SMALL static unsigned chance(unsigned percent) { return cj_random() % 100U < percent; }
 
-void cj_pattern_clear(struct cj_pattern *p)
+CJ_SMALL void cj_pattern_clear(struct cj_pattern *p)
 {
     memset(p->step, 0, sizeof p->step);
     if (!p->length) p->length = 16;
 }
 
 /* A classic squelchy 16-step line to greet with. */
-void cj_pattern_demo(struct cj_pattern *p)
+CJ_SMALL void cj_pattern_demo(struct cj_pattern *p)
 {
     static const int8_t notes[16] = {0, 0, 12, 0, 3, 0, 15, 5, 0, 12, 0, 10, 7, 0, 12, 3};
     static const uint8_t flags[16] = {
@@ -125,7 +126,7 @@ void cj_pattern_demo(struct cj_pattern *p)
     for (unsigned i = 0; i < 16; ++i) { p->step[i].note = notes[i]; p->step[i].flags = flags[i]; }
 }
 
-static int scale_note(unsigned scale, int degree)
+CJ_SMALL static int scale_note(unsigned scale, int degree)
 {
     const uint8_t *s = scale_steps[scale % CJ_SCALES];
     unsigned count = 0;
@@ -137,7 +138,7 @@ static int scale_note(unsigned scale, int degree)
 
 /* Acid line generator: root-heavy, scale-aware, with octave jumps, slides
  * and accents. Density/accent/slide/range come from the SEQ GEN page. */
-void cj_pattern_generate(struct cj_pattern *p, unsigned engine)
+CJ_SMALL void cj_pattern_generate(struct cj_pattern *p, unsigned engine)
 {
     unsigned length = p->length ? p->length : 16;
     unsigned density = 35U + cj.gen_density * 60U / 127U;
@@ -169,7 +170,7 @@ void cj_pattern_generate(struct cj_pattern *p, unsigned engine)
 }
 
 /* Change a few steps but keep the groove recognisable. */
-void cj_pattern_mutate(struct cj_pattern *p)
+CJ_SMALL void cj_pattern_mutate(struct cj_pattern *p)
 {
     unsigned length = p->length ? p->length : 16;
     for (unsigned n = 0; n < 3; ++n) {
@@ -184,7 +185,7 @@ void cj_pattern_mutate(struct cj_pattern *p)
     }
 }
 
-void cj_pattern_shift(struct cj_pattern *p, int delta)
+CJ_SMALL void cj_pattern_shift(struct cj_pattern *p, int delta)
 {
     unsigned length = p->length ? p->length : 16;
     struct cj_step copy[CJ_STEPS];
@@ -193,7 +194,7 @@ void cj_pattern_shift(struct cj_pattern *p, int delta)
         p->step[(i + length + (unsigned)(delta % (int)length + (int)length)) % length] = copy[i];
 }
 
-void cj_state_defaults(void)
+CJ_SMALL void cj_state_defaults(void)
 {
     memset(&cj, 0, sizeof cj);
     for (unsigned e = 0; e < CJ_ENGINES; ++e)

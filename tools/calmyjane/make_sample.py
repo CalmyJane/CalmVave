@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
-"""Convert the "Hello Calmy Jane" greeting WAV into app/calmyjane/cj_hello.inc.
+"""Convert the "Hello Calmy Jane" greeting WAV into calmyjane/cj_hello.inc.
 
 Usage: python tools/calmyjane/make_sample.py [input.wav]
 
@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "tools/calmyjane/hello_raw.wav"
-DST = ROOT / "app/calmyjane/cj_hello.inc"
+DST = ROOT / "calmyjane/cj_hello.inc"
 RATE = 16000
 
 

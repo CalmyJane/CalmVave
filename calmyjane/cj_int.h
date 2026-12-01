@@ -1,8 +1,30 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
- * CalmVave internals shared by the Calmy Jane DSP and panel code. */
+ * CalmVave internals shared by the Calmy Jane overlay sources.
+ *
+ * The overlay is linked on its own (tools/calmyjane/Build-Overlay.ps1) and
+ * reaches stock-image services only through the cj_host table it is handed;
+ * the macros below route the familiar SDK calls there. */
 #ifndef CJ_INT_H
 #define CJ_INT_H
-#include "cj.h"
+#include "cj_host.h"
+
+extern const struct cj_host *cj_host;
+#define fm1_millis() (cj_host->millis())
+#define fm1_led_set(key, on) (cj_host->led_set((key), (on)))
+#define fm1_screen_submit(x, y, w, h, p, n) (cj_host->screen_submit((x), (y), (w), (h), (p), (n)))
+#define fm1_screen_pending() (cj_host->screen_pending())
+#define fm1_engine_pause() (cj_host->engine_pause())
+#define fm1_engine_resume() (cj_host->engine_resume())
+#define fm1_engine_stop() (cj_host->engine_stop())
+#define groove_master_update(adc) (cj_host->master_update(adc))
+
+/* Overlay entry points (see cj_overlay.c). */
+int cj_panel(const struct fm1_controls *controls);
+FM1_AUDIO_CODE void cj_render(int32_t *output);
+int cj_midi(const uint8_t *message, size_t bytes);
+FM1_AUDIO_CODE unsigned cj_audio_active(void);
+/* Greeting sample: 16 kHz mu-law, provided by the overlay loader. */
+void cj_hello_set(const uint8_t *ulaw, unsigned samples);
 
 enum {
     CJ_ENGINES = 4,

@@ -26,7 +26,7 @@ function Build-Simulator {
         throw 'Missing browser sources. Download the complete source tree.'
     }
     $inputs = @{}
-    foreach ($file in Get-ChildItem -LiteralPath @((Join-Path $root 'app'), (Join-Path $root 'web'), (Join-Path $root 'third_party/synth')) -Recurse -File) {
+    foreach ($file in Get-ChildItem -LiteralPath @((Join-Path $root 'app'), (Join-Path $root 'web'), (Join-Path $root 'third_party/synth'), (Join-Path $root 'calmyjane')) -Recurse -File) {
         $name = $file.FullName.Substring($root.Length+1).Replace('\','/')
         if (!$name.StartsWith('app/board/') -and $file.Extension -cin @('.c','.h','.inc')) { $inputs[$name] = Hash $file.FullName }
     }

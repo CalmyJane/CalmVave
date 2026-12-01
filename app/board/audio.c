@@ -3,7 +3,7 @@
 #include "fm1_gpio.h"
 #include "fm1_engine_control.h"
 #include "audio_output.h"
-#include "calmyjane/cj.h"
+#include "cj_host.h"
 #include <string.h>
 
 #define DMA_ALIGNED __attribute__((aligned(32)))
@@ -41,8 +41,9 @@ FM1_AUDIO_CODE __attribute__((interrupt(""))) void fm1_audio_irq(void)
     if (interval > block_ticks + (block_ticks >> 3)) { ++statistics.overruns; return; }
     half = fm1_audio_free_half();
     /* The library renders the instrument; APP mixes external audio.
-     * CalmVave: the hidden Calmy Jane mode takes over rendering while active. */
-    if (cj_audio_active()) cj_render(rendered);
+     * CalmVave: the Calmy Jane overlay takes over rendering while active. */
+    void (*calmy)(int32_t *) = cj_render_hook;
+    if (calmy) calmy(rendered);
     else if (fm1_engine_render(rendered, FM1_BLOCK_FRAMES) != 0) {
         ++statistics.overruns;
         return;
@@ -82,7 +83,8 @@ void fm1_audio_resume(void)
     if (mute_depth && --mute_depth == 0) previous_valid = 0;
     fm1_device_irq_restore(flags);
 }
-int fm1_audio_start(void)
+/* CalmVave: one-time init built for size to make room for the overlay loader. */
+__attribute__((cold, minsize)) int fm1_audio_start(void)
 {
     if (initialized) return 0;
     uint32_t clock = fm1_device_clock();
