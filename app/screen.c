@@ -3,6 +3,7 @@
 #include "fm_patch.h"
 #include "version.h"
 #include "fm1_engine_control.h"
+#include "calmyjane/cj.h"
 #include <string.h>
 enum {
     BACK = 0x0000,
@@ -2565,6 +2566,19 @@ void groove_screen_control(void)
 {
     struct fm1_controls controls;
     fm1_controls_read(&controls);
+    /* CalmVave: hold OCT- and OCT+ for one second to enter or leave the
+     * Calmy Jane synth mode. While it is active it owns the panel. */
+    int calmy = cj_panel_hook(&controls);
+    if (calmy == CJ_OWNED) return;
+    if (calmy == CJ_RETURNED) {
+        memset(&saved_cache, 0xff, sizeof saved_cache);
+        led_cache = ~0U;
+        button_led_cache = 0xffffU;
+        previous_buttons = controls.buttons;
+        previous_keys = controls.keys;
+        memset(controls.encoders, 0, sizeof controls.encoders);
+        paint_mark(0, 0, FM1_SCREEN_WIDTH, FM1_SCREEN_HEIGHT);
+    }
     uint32_t now = fm1_millis(), key_down = controls.keys & ~previous_keys;
     unsigned master_changed = groove_master_update(controls.knob);
     if (master_changed && (!notice || notice == master_notice || (int32_t)(now - notice_until) >= 0)) {

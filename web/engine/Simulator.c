@@ -7,6 +7,7 @@
 #include "fm1_engine_control.h"
 #include "audio_output.h"
 #include "fm1_audio_io.h"
+#include "calmyjane/cj.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -358,7 +359,8 @@ EXPORT("sim_render") const float *sim_render(void)
     while (midi_read != midi_write) {
         send(midi[midi_read].data, midi[midi_read].count); midi_read = (midi_read + 1) % MIDI_QUEUE;
     }
-    (void)fm1_engine_render(previous, FM1_BLOCK_FRAMES);
+    if (cj_audio_active()) cj_render(previous);
+    else (void)fm1_engine_render(previous, FM1_BLOCK_FRAMES);
     fm1_output_mix(previous);
     frames += FM1_BLOCK_FRAMES; uint32_t next = (uint32_t)(frames * 1000U / 44100U);
     unsigned poll = now_ms / 10U != next / 10U; now_ms = next;

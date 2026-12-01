@@ -1,66 +1,93 @@
-# FM1 Open V14
+# CalmVave: a hidden synth mode for the M-VAVE FM-1
 
-English · [简体中文](README.zh-CN.md)
+CalmVave is a fork of M-VAVE's official open firmware, [m-vave/fm1_open](https://github.com/m-vave/fm1_open) (FM1 Open V14).
+By default the FM-1 behaves exactly like the stock FM1 Open firmware. A secret gesture switches the whole
+instrument into **Calmy Jane mode**. The mode greets you with a spoken "Hello Calmy Jane!" sample and a short
+acid riff, then opens a synth menu with four new engines and a groovebox-style step sequencer.
 
-8 tracks, 8 sample slots, 16 FX demos; binary SDK included.
+> **Enter or leave:** hold **OCT-** and **OCT+** together for one second.
 
-[Workbench and development kit](https://open.m-vave.com/fm1-workbench) · [Official forum](https://forum.m-vave.com)
+The original upstream README is kept as [README.upstream.md](README.upstream.md).
 
-Use the workbench to update firmware, preview the instrument and manage projects, samples and DX7 voices. Select "Source + SDK" to download the development kit matching the online release. Back up projects, voices and samples before updating, and keep the device powered during writes.
+## Synths
 
-## V14 features
+Every synth uses the stock control scheme: **EDIT** cycles the tone pages, **ENV** opens the envelope,
+**KNOB 1-4** edit the four parameters shown at the bottom, and the top encoder flips pages. The **LFO**
+button opens a modulation section that works differently on each synth.
 
-- **DX7 library:** 128 voices in four groups of 32, with the M-VAVE FM1 original V15 factory voices and order. Saved user banks take priority. DX7 single-voice and 32-voice bank SysEx import/export is supported; extension parameters are not handled. Changing the library does not change patches already saved in projects.
-- **Track roles:** on SEQ **8/8 TRACK ROLE**, K1 selects NORMAL, PLAY or OFF; K2 selects input MIDI channel 1–16. PLAY retains the track's timbre and held notes across project changes. MUTE/SOLO use the existing controls, with independent NORMAL and PLAY solo groups. PLAY timbre edits are not saved with projects: export a timbre file, or save DX7 voices to the independent library.
-- **Step recording:** with the track set to NORMAL, press REC while stopped and play notes. Releasing all played keys advances to the next step, including DRUM 808 and SAMPLER. Overlapping notes share a step; during playback, REC records in time. PLAY tracks are for live performance and do not record notes.
-- **Tempo and delay:** internal tempo is 30–300 BPM. Tap Tempo is available on the workbench, with SEQ on the FX DELAY page, or with HOME held while tapping SEQ elsewhere. Delay supports tempo synchronization and fixed times of about 30–2040 ms.
+| # | Synth | Character | EDIT pages | ENV | LFO button becomes |
+|---|-------|-----------|------------|-----|--------------------|
+| 1 | **ACID** | Mono 303-style bass with a 24 dB zero-delay ladder filter, accent buildup, slide, and four drive types | FILTER (cutoff, reso, env mod, decay) · VOICE (wave, tune, slide, accent) · DIRT (drive, type, sub, level) | amp decay, release, accent decay, key tracking | **WOBBLE**: tempo-synced LFO (4 bars to 1/32) aimed at cutoff, resonance, pitch or volume |
+| 2 | **NEON** | Supersaw cloud with 4 voices × 5 detuned saws in stereo, a sub oscillator and SVF filters | OSC · FILTER · SPACE (glide, voice count / mono, noise, level) | ADSR | **MOTION**: vibrato, filter sweep and pulse morph |
+| 3 | **FOLD** | West-coast "bongo" with 4 voices: FM sine into a wavefolder into a low pass gate | FOLDER (fold, symmetry, ratio, FM) · LPG · MORE (glide, drift, noise) | **CONTOUR**: attack, fold decay, fold env, cycling loop | **CHAOS**: LFO or sample-and-hold into fold and pitch |
+| 4 | **STRING** | Karplus-Strong plucked strings with a bow, 4 voices | PLUCK (decay, brightness, pick position, body) · TONE | **BOW**: bow level, attack, release, color | **VIBRATO**: rate, depth, delay, tremolo |
 
-## MIDI
+**FX** is a shared tempo-synced ping-pong delay (1/32 to dotted 1/4) with a bit crusher.
 
-FM1 accepts DIN, USB and BLE MIDI input, with USB/BLE output. Default input channels 1–7 address tracks 1–7; channel 10 addresses track 8. Change each input channel on TRACK ROLE.
+## Buttons
 
-- **5/8 SYNC / LOOP:** select internal or external clock, tempo, loop length and clock input.
-- **6/8 MIDI TRACK:** select SEQ/ARP LOCAL, BOTH or MIDI output, output channel, output ports and physical KEY OUT.
-- **7/8 MIDI ROUTING:** configure LOCAL, CLK OUT and MIDI Thru. For DAW monitoring with Local Off, enable KEY OUT and select the output ports.
+| Button | Calmy Jane mode |
+|--------|-----------------|
+| HOME | Synth menu. White keys 1-4 pick a synth, and the knobs set tempo, swing, delay and crush. |
+| EDIT / ENV / LFO / FX | Parameter pages. Press EDIT again for the next page. |
+| SEQ | Sequencer. Press it again to cycle STEPS, GROOVE and GENERATE. |
+| PLAY | Start or stop the sequencer. |
+| REC | Record. When stopped, keys write a note and advance. When playing, keys record in time. |
+| ARP | Generate a brand-new groove in the current scale. |
+| GLO | Tap to mutate the pattern a little. Hold it and press white key 1-8 to switch pattern (queued to the bar). |
+| SAVE | Copy the pattern to the next slot and switch there, for instant variations. |
+| SCL | Toggle keys between PLAY (the keys play the synth) and TRANSPOSE (while running, a key transposes the pattern live). |
+| OCT- / OCT+ | Keyboard octave. On SEQ they flip steps 1-16 and 17-32. |
 
-MIDI preferences are saved independently of projects. The browser simulator previews these settings without sending performance MIDI to external ports; configure the instrument on its panel. MIDI Clock, Start, Continue, Stop and Song Position Pointer input are supported. Clock loss stops synchronized playback.
+## Sequencer
 
-## Updates and compatibility
+The 303-style sequencer has up to 32 steps per pattern, 8 patterns, and per-step note, accent, slide and tie.
+It also has swing, gate length and a root shift.
 
-V13 can update to V14. The workbench supports returning to original V15 and migrating from compatible third-party firmware. The standard FM1 update protocol remains available. Compatibility has been checked with selected firmware versions; it is not a guarantee for every third-party release.
+- **White keys** toggle and select steps. Tap a selected active step again to turn it into a rest.
+- **Black keys** edit on the fly: `ACC` `SLD` `TIE` `OCT-` `OCT+` `<<` `>>` `GEN` `MUT` `CLR` `X2`. The last ones
+  shift the pattern, generate a new groove, mutate, clear, or double the length.
+- **STEPS page** knobs: note of the selected step, length, swing, tempo. The SELECT encoder moves the cursor.
+- **GROOVE page** knobs: gate %, root, pattern (queued), keys mode.
+- **GENERATE page** knobs: density, accents, slides, scale (minor, phrygian, dorian, minor pentatonic, blues,
+  major, harmonic minor, chromatic). Then press **ARP** or the `GEN` key.
 
-Firmware switching does not make project and sample formats interchangeable. Keep exported backups for rollback. Older firmware may not support V14 track preferences, the independent voice library or synchronized/extended delay settings.
+External MIDI notes play the current synth while the mode is active, and MIDI Start and Stop control the sequencer.
 
-To back up the independent voice library, read and export groups A–D separately. Project files do not contain sample audio. Restore custom samples from their sample bank backup; writing the built-in sample bank replaces the current samples.
+Calmy Jane settings and patterns live in RAM. They survive leaving and re-entering the mode, but not a power cycle,
+because the stock firmware already uses the whole user Flash partition.
 
-The eight sample slots share about 19.55 seconds of new sample storage. Existing larger banks remain readable; they may need to be backed up and reduced before writing the independent DX7 library.
+## How it hooks in
 
-## Build
+All new code is in [app/calmyjane/](app/calmyjane). The stock firmware only changes in four places:
 
-Requires Windows x64, PowerShell, `curl.exe` and `tar.exe`. Firmware builds require **JieLi Windows toolchain 2.5.3**, which includes PI32v2 clang 4.0.1. [Download the 2.5.3 installer from JieLi](https://jl-update.oss-cn-shenzhen.aliyuncs.com/2.5.3.exe) and follow the [installation guide](https://doc.zh-jieli.com/Tools/zh-cn/dev_tools/dev_env/jl_toolchain.html). Set `FM1_PI32_TOOLCHAIN` to its `pi32` folder containing `bin/clang.exe` (normally `C:\JL\pi32`). FM1 continues to use the `r3` CPU target.
+- [app/board/audio.c](app/board/audio.c): the audio interrupt renders `cj_render()` instead of the stock engine while the mode is active.
+- [app/screen.c](app/screen.c): the panel loop calls `cj_panel_hook()`, which detects the gesture and takes over the panel. On return it forces a full stock repaint.
+- [app/midi_router.c](app/midi_router.c): MIDI input goes to the mode while it is active.
+- [web/engine/Simulator.c](web/engine/Simulator.c): the browser simulator uses the same audio switch.
 
-The build checks all 22 toolchain files against `sdk/manifest.json`. Older V14 kits were pinned to 2.5.2 and reject 2.5.3; update the complete source + SDK kit together, keeping the manifest checks enabled. For this revision, the expected SHA-256 of `pi32/bin/clang.exe` is `d4bc97cf421c1ccc373dd8924ce88720ff7457b3f1478d15df4aeda6ae923bce`.
+The DSP is libm-free and has no doubles. Every audio-path function is placed in internal SRAM (`FM1_AUDIO_CODE`),
+as the SDK requires for code that runs during Flash writes.
 
-For a local web preview:
+The greeting is generated with Windows speech synthesis by
+[tools/calmyjane/make_sample.ps1](tools/calmyjane/make_sample.ps1). It is stored as 16 kHz µ-law, about 26 KB.
 
-~~~powershell
-.\tools\Build-Web.ps1 -LocalPreview
-~~~
+## Build and test
 
-For distribution builds, first set `FM1_SOURCE_URL` to the HTTPS URL of the matching source archive, including your changes, licenses and build/install scripts. Then run:
+```powershell
+# Browser simulator (WASI SDK 27)
+$env:FM1_WASI_SDK = 'C:\path\to\wasi-sdk-27.0-x86_64-windows'
+.\tools\Build-Web.ps1 -LocalPreview      # -> build/preview/index.html
+node tools/calmyjane/simtest.mjs          # headless test: screenshots + WAVs in build/simtest
 
-~~~powershell
-.\build.bat --web
-$env:FM1_PI32_TOOLCHAIN = 'C:\JL\pi32'
-.\build.bat --package
-~~~
+# Firmware (JieLi toolchain 2.5.3, see README.upstream.md)
+.\sdk\Build.ps1 -FirmwareOnly -Toolchain 'C:\JL\pi32'   # -> build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc
+```
 
-For a local firmware build without a distribution source URL, run `./sdk/Build.ps1 -FirmwareOnly -Toolchain 'C:\JL\pi32'`. A moving GitHub `tree/main` page is not a matching source archive for distribution.
-
-The web version builds from the included C sources. Its first build downloads WASI SDK 27; set `FM1_WASI_SDK` to reuse an installation. Outputs are `build/preview/index.html`, `build/dx7/generated/FM1_OFFICIAL_OPEN.fwsc` and `build/official-web/FM1-Official-Open-Source.html`.
-
-The [per-track tuning API](app/instrument.h) supports custom tuning; a dedicated tuning editor is not included.
+Flash the `.fwsc` with the FM1 workbench or another FM-1 updater over USB-MIDI. M-VAVE's own updater
+(https://www.m-vave.com/download) always restores the original V15 firmware. **Flashing is at your own risk.**
+Back up your projects, voices and samples first.
 
 ## License
 
-APP: [GPLv3 with the FM1 SDK linking exception](LICENSE.md). The device engine is supplied as a binary SDK with separate terms. Retain the applicable [SDK terms, third-party licenses and contributor notices](THIRD_PARTY.md) when distributing builds.
+GPLv3 with the FM1 SDK linking exception, the same as upstream. See [LICENSE.md](LICENSE.md) and [THIRD_PARTY.md](THIRD_PARTY.md).
