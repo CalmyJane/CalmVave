@@ -84,54 +84,50 @@ record('01-greeting', () => {
   run(500); png('01-splash');
   run(1200);
 });
-record('02-intro-riff', () => { run(2500); });
-png('02-menu');
-
-// Each engine: pick from the menu with white keys 1-4, play a little line.
-const engines = ['acid', 'neon', 'fold', 'string'];
-engines.forEach((name, i) => {
-  press(B.HOME);
-  key(WHITE[i], 60);
-  press(B.EDIT);
-  png(`03-${i}-${name}-edit`);
-  record(`03-${i}-${name}-keys`, () => { for (const k of [7, 11, 14, 19, 14, 11]) key(k, 180); run(800); });
-  press(B.ENV); png(`03-${i}-${name}-env`);
-  press(B.LFO); png(`03-${i}-${name}-lfo`);
-});
-
-// Back to ACID; sequencer: play the demo, generate, mutate, shuffle.
-press(B.HOME); key(WHITE[0], 60); press(B.EDIT);
-turn(2, 10); turn(3, 5);  // cutoff, reso tweaks
-press(B.SEQ);
-png('04-seq');
-record('04-seq-play', () => { press(B.PLAY); run(4000); });
-press(B.ARP); run(100); png('05-seq-generated');
-record('05-seq-generated', () => { run(4000); });
-key(BLACK[0]); key(BLACK[1]); key(BLACK[8]); key(BLACK[10]);
-png('06-seq-edited');
-press(B.SEQ); png('06-seq-groove');
-press(B.SEQ); png('06-seq-generate');
-press(B.FX); turn(4, 60); turn(3, 20);
-png('07-fx');
-record('07-fx-delay', () => { run(3000); });
-// Transpose mode: SCL, then press a key while playing.
-press(B.SCL); key(14, 100);
-record('08-transposed', () => { run(2000); });
-press(B.SCL);
-// Step record while stopped.
-press(B.PLAY);
-press(B.SEQ); press(B.REC); for (const k of [0, 4, 7, 12]) key(k, 80); press(B.REC);
-png('09-step-recorded');
-// Other engines on the sequencer.
-for (let i = 1; i < 4; ++i) {
-  press(B.HOME); key(WHITE[i], 60);
-  record(`10-seq-${engines[i]}`, () => { press(B.PLAY); run(2500); press(B.PLAY); run(300); });
+run(1500);
+png('02-perform-stopped');
+record('03-warehouse', () => { press(B.PLAY); run(4000); });
+png('03-perform-playing');
+// Every preset, playing.
+for (let i = 0; i < 8; ++i) {
+  press(B.HOME); if (i === 0) png('04-presets');
+  key(WHITE[i], 60); press(B.HOME);
+  record(`05-preset-${i + 1}`, () => run(3500));
+  png(`05-preset-${i + 1}`);
 }
+press(B.HOME); key(WHITE[0], 60); press(B.HOME);
+// Macros: sweep all four up.
+record('06-macros-up', () => { for (let e = 2; e < 6; ++e) turn(e, 40); run(800); for (let e = 2; e < 6; ++e) turn(e, 40); run(2500); });
+png('06-macros-up');
+record('06-macros-down', () => { for (let e = 2; e < 6; ++e) turn(e, -80); run(2500); });
+// Mute mode: GLO latch, mute kick and hats, queue pattern 5 (breakdown).
+press(B.GLO); key(WHITE[0]); key(WHITE[2]); key(WHITE[12]);
+png('07-mute-mode');
+record('07-breakdown', () => run(4000));
+key(WHITE[0]); key(WHITE[2]); key(WHITE[8]); press(B.GLO);
+// Select ACID (black key 7), edit pages.
+key(BLACK[6]); press(B.EDIT); png('08-acid-step');
+press(B.EDIT); turn(2, 20); png('08-acid-filter');
+key(BLACK[7]); press(B.EDIT); press(B.EDIT); png('08-synth-setup');
+press(B.SEQ);
+// Generator: variation and brand new groove.
+press(B.ARP); run(200); png('09-variation');
+c.sim_control(0, B.ARP, 1); run(900); c.sim_control(0, B.ARP, 0); run(100); png('09-new-groove');
+record('09-new-groove', () => run(3000));
+// Fill and evolve across 9 bars.
+press(B.ENV);
+record('10-evolve', () => run(16000));
+png('10-after-evolve');
+// Keys mode: play the ACID track live.
+key(BLACK[6]); press(B.SCL);
+record('11-keys-acid', () => { for (const k of [0, 3, 7, 10, 12]) key(k, 150); });
+press(B.SCL); press(B.FX); png('12-fx');
+press(B.PLAY);
 // Leave: same gesture returns to the untouched stock instrument.
 c.sim_control(0, B.OCT_DOWN, 1); c.sim_control(0, B.OCT_UP, 1); run(1150);
 c.sim_control(0, B.OCT_DOWN, 0); c.sim_control(0, B.OCT_UP, 0); run(600);
-png('11-stock-again');
-record('11-stock-silent', () => { run(500); }, { expectSound: false });
+png('13-stock-again');
+record('13-stock-silent', () => { run(500); }, { expectSound: false });
 
 if (failures.length) { console.error('FAIL\n' + failures.join('\n')); process.exit(1); }
 console.log('PASS - screenshots and audio in ' + out);

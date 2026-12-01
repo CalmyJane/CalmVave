@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
  * CalmVave: Calmy Jane audio path.
  *
- * Four engines (ACID, NEON, FOLD, STRING), a 303-style step sequencer, a
- * tempo-synced stereo delay with bit crusher and the greeting sample.
+ * The groovebox audio: six synthesized drum voices, the ACID bass, one of
+ * three synth engines (NEON, FOLD, STRING) on the SYNTH track, an 8-track
+ * step sequencer with ratchets, rolls and fills, the macro master chain
+ * (DJ filter, high-pass, kill, riser, drive, crush, ping-pong delay) and the
+ * greeting sample.
  * Everything reachable from cj_render() lives in internal SRAM because the
  * audio interrupt must keep running while Flash is being programmed. No libm,
  * no doubles, no 64-bit division on the audio path. */
@@ -19,13 +22,13 @@
 #ifdef CJ_OVERLAY
 /* On hardware the greeting stays in Flash, read through the same mapped
  * window the stock sampler streams from inside its audio interrupt. */
-static const uint8_t *cj_hello_ulaw;
+static const uint8_t *cj_hello_adpcm;
 static unsigned cj_hello_samples;
-void cj_hello_set(const uint8_t *ulaw, unsigned samples) { cj_hello_ulaw = ulaw; cj_hello_samples = ulaw ? samples : 0; }
+void cj_hello_set(const uint8_t *adpcm, unsigned bytes) { cj_hello_adpcm = adpcm; cj_hello_samples = adpcm ? bytes * 2U : 0; }
 #define CJ_HELLO_SAMPLES cj_hello_samples
 #else
 #include "cj_hello.inc"
-void cj_hello_set(const uint8_t *ulaw, unsigned samples) { (void)ulaw; (void)samples; }
+void cj_hello_set(const uint8_t *adpcm, unsigned bytes) { (void)adpcm; (void)bytes; }
 #endif
 
 /* ------------------------------------------------------------------ math */
@@ -132,10 +135,12 @@ void cj_set_audio_active(unsigned on) { audio_on = on; }
 
 /* -------------------------------------------------------------- shared */
 static float lfo_phase, lfo_value, lfo_hold;
+static float acid_lfo, acid_hold;
+/* Macro offsets, refreshed by the master section once per block. */
+static float acid_cut_add, acid_res_add, acid_env_add, pitch_add;
 static float drift_phase;
 static unsigned cur_engine;
 static float out_l[FM1_BLOCK_FRAMES], out_r[FM1_BLOCK_FRAMES];
-static float slice_l[FM1_BLOCK_FRAMES], slice_r[FM1_BLOCK_FRAMES];
 
 /* Musical rate for the synced wobble: bars/beats at the current tempo. */
 static const float sync_beats[8] FM1_AUDIO_DATA = {16.0f, 8.0f, 4.0f, 2.0f, 1.0f, 0.5f, 0.25f, 0.125f};
@@ -198,9 +203,9 @@ static FM1_AUDIO_CODE void acid_off(int note)
 static FM1_AUDIO_CODE void acid_render(unsigned frames)
 {
     const uint8_t *p = cj.param[CJ_ACID];
-    float cutoff = 22.0f + p01(p[0]) * 98.0f;
-    float k = p01(p[1]) * 4.15f;
-    float envmod = p01(p[2]) * 64.0f;
+    float cutoff = 22.0f + p01(p[0]) * 98.0f + acid_cut_add;
+    float k = clampf(p01(p[1]) * 4.15f + acid_res_add, 0.0f, 4.2f);
+    float envmod = p01(p[2]) * 64.0f + acid_env_add;
     float fdec = decay_coef(knob_time(p[3], 0.03f, 2.5f));
     unsigned wave = p[4];
     float morph = (float)wave * 0.25f;
@@ -222,14 +227,14 @@ static FM1_AUDIO_CODE void acid_render(unsigned frames)
     float drive_comp = 1.0f / (drive_type == 1 ? 1.0f + (drive - 1.0f) * 0.15f : 1.0f + (drive - 1.0f) * 0.05f);
 
     for (unsigned n = 0; n < frames; ++n) {
-        float previous = lfo_phase;
-        lfo_phase += lfo_hz * INV_SR;
-        if (lfo_phase >= 1.0f) lfo_phase -= 1.0f;
-        lfo_value = lfo_shape(lfo_phase, shape, &lfo_hold, previous) * depth;
+        float previous = acid_lfo;
+        acid_lfo += lfo_hz * INV_SR;
+        if (acid_lfo >= 1.0f) acid_lfo -= 1.0f;
+        lfo_value = lfo_shape(acid_lfo, shape, &acid_hold, previous) * depth;
 
         if (acid.sliding) acid.pitch += (acid.target - acid.pitch) * glide;
         else acid.pitch = acid.target;
-        float pitch = acid.pitch + tune + (target == 2 ? lfo_value * 12.0f : 0.0f);
+        float pitch = acid.pitch + tune + pitch_add + (target == 2 ? lfo_value * 12.0f : 0.0f);
         float hz = mtof(pitch), dt = hz * INV_SR;
         acid.phase += dt;
         if (acid.phase >= 1.0f) acid.phase -= 1.0f;
@@ -628,158 +633,414 @@ static FM1_AUDIO_CODE void string_render(unsigned frames)
 }
 
 /* ------------------------------------------------------------ dispatch */
-static FM1_AUDIO_CODE void engine_on(int note, float velocity, unsigned legato)
+static FM1_AUDIO_CODE void synth_on(int note, float velocity, unsigned legato)
 {
-    if (note < 0) note = 0;
-    if (note > 127) note = 127;
-    if (cur_engine == CJ_ACID) acid_on(note, velocity, legato);
-    else poly_on(note, velocity, legato);
+    note += (int)pitch_add;
+    poly_on(note < 0 ? 0 : note > 127 ? 127 : note, velocity, legato);
 }
-static FM1_AUDIO_CODE void engine_off(int note)
+static FM1_AUDIO_CODE void synth_render(unsigned frames)
 {
-    if (note < 0) note = 0;
-    if (note > 127) note = 127;
-    if (cur_engine == CJ_ACID) acid_off(note);
-    else poly_off(note);
+    switch (cur_engine) {
+    case CJ_FOLD: fold_render(frames); break;
+    case CJ_STRING: string_render(frames); break;
+    default: neon_render(frames); break;
+    }
 }
-static FM1_AUDIO_CODE void engine_all_off(void)
+static FM1_AUDIO_CODE void voices_release(void)
 {
     acid.count = 0; acid.gate = 0;
     for (unsigned i = 0; i < VOICES; ++i) voice[i].gate = 0;
 }
 
-/* ------------------------------------------------------------ sequencer */
-static struct {
-    uint32_t remaining, duration, gate_left;
-    int sounding;
-    uint8_t step, started, intro;
-} seq;
+/* =============================================================== DRUMS */
+struct drum {
+    float env, penv, ph, ph2, s1, s2, hp, vel, note, tail;
+    uint32_t t;
+    uint8_t on;
+};
+static struct drum drums[CJ_DRUMS];
+static float metal_ph[6], metal_hp1, metal_hp2, metal_hp3;
+static float drum_decay_mul = 1.0f, roll_pitch;
+static const float metal_ratio[6] FM1_AUDIO_DATA = {1.0f, 1.4826f, 1.8007f, 2.5456f, 2.7272f, 3.8504f};
 
+static FM1_AUDIO_CODE void drum_trigger(unsigned t, float velocity, int note)
+{
+    struct drum *d = &drums[t];
+    d->on = 1; d->env = 1.0f; d->penv = 1.0f; d->vel = velocity; d->t = 0;
+    d->note = (float)note;
+    d->tail = 1.0f;
+    if (t == T_KICK) d->ph = 0.0f;
+    if (t == T_HAT) drums[T_OHAT].tail = 0.0f;     /* closed hat chokes the open one */
+}
+
+/* Per-block coefficients, then one shared per-sample loop. */
+static FM1_AUDIO_CODE void drums_render(float *mono, float *left, float *right, float *send, const float *gain, unsigned frames)
+{
+    float dec[CJ_DRUMS], tune[CJ_DRUMS], tone[CJ_DRUMS], drive[CJ_DRUMS], sendg[CJ_DRUMS];
+    for (unsigned t = 0; t < CJ_DRUMS; ++t) {
+        const uint8_t *p = cj.drum[t];
+        tune[t] = ((float)p[0] - 64.0f) * (1.0f / 64.0f);
+        tone[t] = p01(p[2]);
+        drive[t] = 1.0f + p01(p[3]) * p01(p[3]) * 12.0f;
+        sendg[t] = p01(cj.send[t]) * gain[t];
+    }
+    static const float lo[CJ_DRUMS] FM1_AUDIO_DATA = {0.08f, 0.05f, 0.012f, 0.08f, 0.02f, 0.25f};
+    static const float hi[CJ_DRUMS] FM1_AUDIO_DATA = {1.4f, 0.6f, 0.18f, 1.2f, 0.6f, 2.5f};
+    for (unsigned t = 0; t < CJ_DRUMS; ++t)
+        dec[t] = decay_coef(knob_time(cj.drum[t][1], lo[t], hi[t]) * drum_decay_mul);
+    float kick_f = 50.0f * fexp2(tune[T_KICK]), kick_sweep = 2.0f + tone[T_KICK] * 8.0f;
+    float pdec = decay_coef(0.012f + tone[T_KICK] * 0.03f);
+    float clap_g = prewarp(900.0f * fexp2(tune[T_CLAP] + roll_pitch * 1.5f)), clap_k = 1.6f - tone[T_CLAP] * 1.2f;
+    float ca1 = 1.0f / (1.0f + clap_g * (clap_g + clap_k)), ca2 = clap_g * ca1, ca3 = clap_g * ca2;
+    float metal_f = 330.0f * fexp2(tune[T_HAT] * 0.7f);
+    float hat_hp = 0.55f + tone[T_HAT] * 0.4f;
+    float ride_f = 420.0f * fexp2(tune[T_RIDE] * 0.7f);
+    float perc_dec_pitch = decay_coef(0.02f);
+    float burst = decay_coef(0.004f);
+    unsigned metal_on = drums[T_HAT].on || drums[T_OHAT].on;
+
+    for (unsigned n = 0; n < frames; ++n) {
+        float m = 0.0f, l = 0.0f, r = 0.0f, s = 0.0f, x;
+        struct drum *d;
+        /* KICK: sine with a fast pitch sweep and a click. */
+        d = &drums[T_KICK];
+        if (d->on) {
+            d->penv *= pdec;
+            d->ph += kick_f * (1.0f + kick_sweep * d->penv) * INV_SR;
+            if (d->ph >= 1.0f) d->ph -= 1.0f;
+            x = fsin(d->ph) * d->env + noise() * d->penv * d->penv * 0.25f * tone[T_KICK];
+            x = soft(x * drive[T_KICK]) * d->vel;
+            d->env *= dec[T_KICK];
+            if (d->env < 0.0005f) d->on = 0;
+            m += x * gain[T_KICK]; s += x * sendg[T_KICK];
+        }
+        /* CLAP: band-passed noise, three quick bursts then a tail. */
+        d = &drums[T_CLAP];
+        if (d->on) {
+            float n0 = noise();
+            float v3 = n0 - d->s2, v1 = ca1 * d->s1 + ca2 * v3, v2 = d->s2 + ca2 * d->s1 + ca3 * v3;
+            d->s1 = 2.0f * v1 - d->s1; d->s2 = 2.0f * v2 - d->s2;
+            if (d->t < 1323U && d->t % 441U == 0) d->penv = 1.0f;
+            d->penv *= burst;
+            float a = d->t < 1323U ? d->penv : d->env;
+            if (d->t >= 1323U) d->env *= dec[T_CLAP];
+            ++d->t;
+            x = soft(v1 * 2.2f * drive[T_CLAP]) * a * d->vel;
+            if (d->t > 1323U && d->env < 0.0005f) d->on = 0;
+            m += x * gain[T_CLAP]; s += x * sendg[T_CLAP];
+        }
+        /* HATS share one metallic source: six detuned squares plus noise. */
+        if (metal_on) {
+            float src = 0.0f;
+            for (unsigned i = 0; i < 6U; ++i) {
+                metal_ph[i] += metal_f * metal_ratio[i] * INV_SR;
+                if (metal_ph[i] >= 1.0f) metal_ph[i] -= 1.0f;
+                src += metal_ph[i] < 0.5f ? 1.0f : -1.0f;
+            }
+            src = src * 0.12f + noise() * 0.35f;
+            /* Two one-pole high-passes. */
+            metal_hp1 += (src - metal_hp1) * (1.0f - hat_hp);
+            float h1 = src - metal_hp1;
+            metal_hp2 += (h1 - metal_hp2) * (1.0f - hat_hp);
+            float h = h1 - metal_hp2;
+            d = &drums[T_HAT];
+            if (d->on) {
+                x = h * d->env * d->vel * drive[T_HAT];
+                d->env *= dec[T_HAT];
+                if (d->env < 0.0005f) d->on = 0;
+                l += x * gain[T_HAT] * 0.8f; r += x * gain[T_HAT]; s += x * sendg[T_HAT];
+            }
+            d = &drums[T_OHAT];
+            if (d->on) {
+                if (d->tail < 1.0f) d->env *= 0.995f;                         /* choked */
+                x = h * d->env * d->vel * drive[T_OHAT] * 0.9f;
+                d->env *= dec[T_OHAT];
+                if (d->env < 0.0005f) d->on = 0;
+                l += x * gain[T_OHAT]; r += x * gain[T_OHAT] * 0.8f; s += x * sendg[T_OHAT];
+            }
+        }
+        /* PERC: two-operator FM blip, pitched by the step note. */
+        d = &drums[T_PERC];
+        if (d->on) {
+            float f = 180.0f * fexp2(tune[T_PERC] * 1.5f + d->note * (1.0f / 12.0f)) * (1.0f + d->penv * 0.5f);
+            d->penv *= perc_dec_pitch;
+            d->ph2 += f * 1.47f * INV_SR; if (d->ph2 >= 1.0f) d->ph2 -= 1.0f;
+            d->ph += f * INV_SR; if (d->ph >= 1.0f) d->ph -= 1.0f;
+            x = fsin(d->ph + fsin(d->ph2) * tone[T_PERC] * 1.5f * d->env) * d->env * d->vel;
+            x = soft(x * drive[T_PERC]);
+            d->env *= dec[T_PERC];
+            if (d->env < 0.0005f) d->on = 0;
+            l += x * gain[T_PERC] * 0.75f; r += x * gain[T_PERC]; s += x * sendg[T_PERC];
+        }
+        /* RIDE: metallic squares at a higher ratio set, band-limited. */
+        d = &drums[T_RIDE];
+        if (d->on) {
+            float src = 0.0f;
+            for (unsigned i = 0; i < 3U; ++i) {
+                float ph = d->ph * metal_ratio[i * 2U];
+                src += (ph - (float)ifloor(ph)) < 0.5f ? 1.0f : -1.0f;
+            }
+            d->ph += ride_f * INV_SR;
+            if (d->ph >= 64.0f) d->ph -= 64.0f;
+            src = src * 0.2f + noise() * 0.3f;
+            metal_hp3 += (src - metal_hp3) * (0.4f - tone[T_RIDE] * 0.3f);
+            x = (src - metal_hp3) * d->env * d->vel * 0.6f;
+            d->env *= dec[T_RIDE];
+            if (d->env < 0.0005f) d->on = 0;
+            l += x * gain[T_RIDE]; r += x * gain[T_RIDE] * 0.7f; s += x * sendg[T_RIDE];
+        }
+        mono[n] = m; left[n] = l; right[n] = r; send[n] = s;
+    }
+}
+
+/* =========================================================== SEQUENCER */
+static struct {
+    uint32_t remaining, duration;
+    uint8_t started;
+} clk;
+static struct { uint32_t left, interval, count; float vel; } ratchet[CJ_DRUMS];
+static int acid_note = -1;
+static int8_t chord_notes[4];
+static uint8_t chord_count;
+static uint32_t acid_gate_left, synth_gate_left;
+static float density;
+static uint8_t roll_zone;
+static uint32_t noise_seq = 0x1234567U;
+static const int8_t chords[5][4] FM1_AUDIO_DATA = {{0, 127, 0, 0}, {0, 3, 7, 127}, {0, 3, 7, 10}, {0, 5, 7, 127}, {0, 3, 7, 14}};
+
+CJ_INLINE unsigned seq_chance(float p)
+{
+    noise_seq = noise_seq * 1664525U + 1013904223U;
+    return (float)(noise_seq >> 8) * (1.0f / 16777216.0f) < p;
+}
+static float swing_amount;
 CJ_INLINE uint32_t step_samples(unsigned step)
 {
     float base = SR * 60.0f / ((float)cj.tempo * 4.0f);
-    float swing = (float)cj.swing * 0.01f * 0.66f;
+    float swing = swing_amount * 0.01f * 0.66f;
     return (uint32_t)(base * ((step & 1U) ? 1.0f - swing : 1.0f + swing));
 }
-static FM1_AUDIO_CODE void seq_release(void)
+static FM1_AUDIO_CODE void synth_release(void)
 {
-    if (seq.sounding >= 0) engine_off(seq.sounding);
-    seq.sounding = -1;
+    for (unsigned i = 0; i < chord_count; ++i) poly_off(chord_notes[i] + (int)pitch_add);
+    chord_count = 0;
+}
+static FM1_AUDIO_CODE void acid_release(void)
+{
+    if (acid_note >= 0) acid_off(acid_note);
+    acid_note = -1;
 }
 static FM1_AUDIO_CODE void seq_stop(void)
 {
-    seq_release();
+    acid_release();
+    synth_release();
     cj.playing = 0;
-    seq.started = 0;
+    clk.started = 0;
+    cj.fill = 0;
 }
-static FM1_AUDIO_CODE void seq_advance(void)
+static FM1_AUDIO_CODE void hit_track(unsigned t, float velocity, int note)
 {
-    struct cj_pattern *pat = &cj.pat[cj.pattern % CJ_PATTERNS];
-    unsigned length = pat->length ? pat->length : 16;
-    unsigned prev = seq.step;
-    if (!seq.started) {
-        seq.started = 1;
-        seq.step = 0;
-        prev = length - 1U;
-    } else {
-        seq.step = (uint8_t)((seq.step + 1U) % length);
-        if (seq.step == 0) {
-            if (seq.intro) { seq.intro = 0; seq_stop(); return; }
-            if (cj.next_pattern != cj.pattern) {
-                cj.pattern = cj.next_pattern;
-                pat = &cj.pat[cj.pattern % CJ_PATTERNS];
-                length = pat->length ? pat->length : 16;
-            }
-        }
+    cj.hits |= (uint8_t)(1U << t);
+    if (t < CJ_DRUMS) drum_trigger(t, velocity, note);
+}
+static FM1_AUDIO_CODE void seq_tick(void)
+{
+    if (!clk.started) { clk.started = 1; cj.tick = 0; }
+    uint32_t tick = cj.tick;
+    unsigned pos = tick & 15U;
+    if (pos == 0) {
+        if (cj.next_pattern != cj.pattern) cj.pattern = cj.next_pattern;
+        cj.bars = tick >> 4;
+        cj.fill = cj.evolve && (cj.bars & 7U) == 7U;
     }
-    if (seq.step >= length) seq.step = 0;
-    cj.play_step = seq.step;
-    seq.duration = seq.remaining = step_samples(seq.step);
-    const struct cj_step *s = &pat->step[seq.step];
-    const struct cj_step *before = &pat->step[prev % length];
-    const struct cj_step *after = &pat->step[(seq.step + 1U) % length];
-    int root = (int)cj_engines[cur_engine].root + cj.root_shift + cj.transpose;
-    if (s->flags & CJ_GATE) {
-        unsigned legato = (before->flags & CJ_GATE) && (before->flags & CJ_SLIDE) && seq.sounding >= 0;
-        if ((s->flags & CJ_TIE) && seq.sounding >= 0) {
-            /* Tie: keep the previous note sounding, no retrigger. */
-        } else {
-            int note = root + s->note;
-            float velocity = (s->flags & CJ_ACCENT) ? 1.0f : 0.7f;
+    const struct cj_pattern *p = &cj.pat[cj.pattern % CJ_PATTERNS];
+    cj.play_step = (uint8_t)pos;
+    clk.duration = clk.remaining = step_samples(pos);
+    for (unsigned t = 0; t < CJ_TRACKS; ++t) {
+        unsigned len = p->length[t] ? p->length[t] : 16U;
+        unsigned at = tick % len;
+        const struct cj_step *s = &p->step[t][at];
+        unsigned on = (s->flags & CJ_GATE) != 0, ratch = (s->flags & CJ_RATCHET) ? 2U : 1U;
+        float velocity = (s->flags & CJ_ACCENT) ? 1.0f : 0.72f;
+        if (t == T_HAT || t == T_OHAT || t == T_PERC || t == T_RIDE) {
+            if (on && density < 0.0f && seq_chance(-density)) on = 0;
+            if (!on && density > 0.0f && t != T_OHAT && seq_chance(density * 0.45f)) { on = 1; velocity = 0.45f; }
+        }
+        if (t == T_CLAP && roll_zone) {
+            on = roll_zone > 1 || (pos & 1U) == 0;
+            ratch = roll_zone > 2 ? roll_zone - 1U : 1U;
+            velocity = 0.6f + roll_pitch * 0.4f;
+        }
+        if (cj.fill && pos >= 12U) {
+            if (t == T_CLAP) { on = 1; ratch = pos >= 14U ? 4U : 2U; velocity = 0.55f + 0.1f * (float)(pos - 12U); }
+            if (t == T_OHAT && pos == 14U) on = 1;
+        }
+        if (cj.mute & (1U << t)) on = 0;
+        if (t < CJ_DRUMS) {
+            if (!on) continue;
+            hit_track(t, velocity, s->note);
+            if (ratch > 1U) {
+                ratchet[t].left = ratch - 1U;
+                ratchet[t].interval = ratchet[t].count = clk.duration / ratch;
+                ratchet[t].vel = velocity * 0.8f;
+            }
+        } else if (t == T_ACID) {
+            const struct cj_step *before = &p->step[t][(at + len - 1U) % len];
+            if (!on) { if (!acid_gate_left || (cj.mute & (1U << t))) acid_release(); continue; }
+            int note = cj_track_root(T_ACID) + s->note;
+            unsigned legato = (before->flags & CJ_GATE) && (before->flags & CJ_SLIDE) && acid_note >= 0;
             if (legato) {
-                int old = seq.sounding;
-                seq.sounding = note;
-                engine_on(note, velocity, 1);
-                if (old != note) engine_off(old);
+                int old = acid_note;
+                acid_note = note;
+                acid_on(note, velocity > 0.9f ? 1.0f : 0.7f, 1);
+                if (old != note) acid_off(old);
             } else {
-                seq_release();
-                seq.sounding = note;
-                engine_on(note, velocity, 0);
+                acid_release();
+                acid_note = note;
+                acid_on(note, velocity > 0.9f ? 1.0f : 0.7f, 0);
             }
+            hit_track(t, velocity, note);
+            acid_gate_left = (s->flags & CJ_SLIDE) ? 0 : 1U + (uint32_t)((float)clk.duration * (float)cj.gate * 0.01f);
+        } else {
+            if (!on) { if (cj.mute & (1U << t)) synth_release(); continue; }
+            synth_release();
+            int root = cj_track_root(T_SYNTH) + s->note;
+            const int8_t *c = chords[cj.chord % 5U];
+            for (unsigned i = 0; i < 4U && c[i] != 127 && chord_count < VOICES; ++i) {
+                chord_notes[chord_count++] = (int8_t)(root + c[i]);
+                synth_on(root + c[i], velocity, 0);
+            }
+            hit_track(t, velocity, root);
+            synth_gate_left = (s->flags & CJ_SLIDE) ? clk.duration * 8U
+                              : 1U + (uint32_t)((float)clk.duration * (float)cj.gate * 0.012f);
         }
-        unsigned hold = (s->flags & CJ_SLIDE) || ((after->flags & CJ_TIE) && (after->flags & CJ_GATE));
-        seq.gate_left = hold ? 0 : 1U + (uint32_t)((float)seq.duration * (float)cj.gate * 0.01f);
-    } else {
-        seq_release();
-        seq.gate_left = 0;
     }
+    cj.tick = tick + 1U;
 }
 CJ_INLINE void seq_sample(void)
 {
-    if (!cj.playing) return;
-    if (seq.remaining <= 1U) seq_advance(); else --seq.remaining;
-    if (seq.gate_left && --seq.gate_left == 0) seq_release();
+    if (cj.playing) {
+        if (clk.remaining <= 1U) seq_tick(); else --clk.remaining;
+    }
+    for (unsigned t = 0; t < CJ_DRUMS; ++t)
+        if (ratchet[t].left && --ratchet[t].count == 0) {
+            drum_trigger(t, ratchet[t].vel, drums[t].note > 0.0f ? (int)drums[t].note : 0);
+            ratchet[t].vel *= 0.92f;
+            ratchet[t].count = ratchet[t].interval;
+            --ratchet[t].left;
+        }
+    if (acid_gate_left && --acid_gate_left == 0) acid_release();
+    if (synth_gate_left && --synth_gate_left == 0) synth_release();
 }
 
-/* ---------------------------------------------------------- delay + fx */
-/* The delay line runs at half the sample rate (22.05 kHz): same 0.37 s of
- * maximum time in half the RAM. Repeats are low-passed anyway. */
+/* ============================================================== MASTER */
+/* The delay line runs at half the sample rate (22.05 kHz): 0.37 s in half
+ * the RAM. Repeats are low-passed anyway. */
 enum { DELAY_LEN = 8192 };
 static int16_t delay_l[DELAY_LEN], delay_r[DELAY_LEN];
 static unsigned delay_pos;
 static float delay_lp_l, delay_lp_r, delay_time, delay_prev_l, delay_prev_r;
 static float crush_hold_l, crush_hold_r, crush_phase;
 static const float delay_beats[8] FM1_AUDIO_DATA = {0.125f, 0.25f, 1.0f / 6.0f, 0.5f, 0.75f, 0.75f, 1.0f, 1.5f};
+static float master_lp = 20000.0f, master_hp = 10.0f, crush_amt, throw_amt, drive_amt, kill_amt, riser_amt, gate_amt;
+static float flp[4], fhp[4], rbp[2], gate_gain = 1.0f, track_gain[CJ_TRACKS];
+static float bus_drum[FM1_BLOCK_FRAMES], bus_l[FM1_BLOCK_FRAMES], bus_r[FM1_BLOCK_FRAMES], bus_send[FM1_BLOCK_FRAMES];
+static float bus_acid[FM1_BLOCK_FRAMES], bus_syl[FM1_BLOCK_FRAMES], bus_syr[FM1_BLOCK_FRAMES];
 
-static FM1_AUDIO_CODE void fx_render(unsigned frames)
+static FM1_AUDIO_CODE void macros_update(void)
 {
-    float mix = p01(cj.fx[2]);
-    float crush = p01(cj.fx[3]);
-    if (mix > 0.0f) {
-        float fb = p01(cj.fx[1]) * 0.92f;
-        unsigned t = cj.fx[0] & 7U;
-        float beats = t == 5 ? 0.75f : delay_beats[t];
-        float target = SR * 0.5f * 60.0f / (float)cj.tempo * beats;   /* half-rate samples */
-        if (target > DELAY_LEN - 2) target = DELAY_LEN - 2;
-        if (delay_time <= 0.0f) delay_time = target;
-        for (unsigned n = 0; n + 1U < frames; n += 2U) {
-            delay_time += (target - delay_time) * 0.001f;
-            unsigned d = (unsigned)delay_time;
-            unsigned r = (delay_pos + DELAY_LEN - d) & (DELAY_LEN - 1U);
-            float wl = (float)delay_l[r] * (1.0f / 16384.0f);
-            float wr = (float)delay_r[r] * (1.0f / 16384.0f);
-            delay_lp_l += (wl - delay_lp_l) * 0.6f;
-            delay_lp_r += (wr - delay_lp_r) * 0.6f;
-            /* Ping-pong: each side feeds the other. Input is the pair average. */
-            float dry = (out_l[n] + out_l[n + 1U]) * 0.5f;
-            float in_l = clampf(dry + delay_lp_r * fb, -1.9f, 1.9f);
-            float in_r = clampf(delay_lp_l * fb, -1.9f, 1.9f);
-            delay_l[delay_pos] = (int16_t)(in_l * 16384.0f);
-            delay_r[delay_pos] = (int16_t)(in_r * 16384.0f);
-            delay_pos = (delay_pos + 1U) & (DELAY_LEN - 1U);
-            /* Linear interpolation back up to the full rate. */
-            out_l[n] += (delay_prev_l + wl) * 0.5f * mix;
-            out_r[n] += (delay_prev_r + wr) * 0.5f * mix;
-            out_l[n + 1U] += wl * mix;
-            out_r[n + 1U] += wr * mix;
-            delay_prev_l = wl;
-            delay_prev_r = wr;
+    float lp = 20000.0f, hp = 10.0f, crush = p01(cj.fx[3]), swing = (float)cj.swing;
+    float thr = 0.0f, dens = 0.0f, drv = 0.0f, kill = 0.0f, riser = 0.0f, gate = 0.0f, decay = 1.0f, pitch = 0.0f;
+    unsigned roll = 0;
+    float rp = 0.0f, acut = 0.0f, ares = 0.0f, aenv = 0.0f;
+    for (unsigned m = 0; m < CJ_MACROS; ++m) {
+        float v = p01(cj.macro[m]);
+        switch (cj.macro_id[m]) {
+        case M_FILTER:
+            if (v < 0.47f) lp = 20000.0f * fexp2(-(0.47f - v) * 14.9f);
+            if (v > 0.53f) hp = 20.0f * fexp2((v - 0.53f) * 15.5f);
+            break;
+        case M_HIPASS: { float h = 20.0f * fexp2(v * 6.6f); if (h > hp) hp = h; break; }
+        case M_ROLL: roll = v < 0.1f ? 0U : v < 0.35f ? 1U : v < 0.6f ? 2U : v < 0.85f ? 3U : 4U; rp = v; break;
+        case M_CRUSH: if (v > crush) crush = v; break;
+        case M_THROW: thr = v; break;
+        case M_ACIDM: acut = v * 40.0f; ares = v * 1.3f; aenv = v * 30.0f; break;
+        case M_DENSITY: dens = (v - 0.5f) * 2.0f; break;
+        case M_DRIVE: drv = v; break;
+        case M_KILL: kill = v; break;
+        case M_RISER: riser = v; break;
+        case M_GATE: gate = v; break;
+        case M_DECAY: decay = fexp2((v - 0.5f) * 2.5f); break;
+        case M_PITCH: pitch = (float)ifloor((v - 0.5f) * 24.0f + 0.5f); break;
+        default: swing = v * 50.0f; break;
         }
-    } else delay_time = 0.0f;
-    if (crush > 0.0f) {
-        float rate = 1.0f - crush * 0.94f;
-        float levels = fexp2(12.0f - crush * 9.0f);
-        float inv = 1.0f / levels;
+    }
+    float kill_hp = 20.0f + kill * 160.0f;
+    master_lp = lp; master_hp = hp > kill_hp ? hp : kill_hp;
+    crush_amt = crush; throw_amt = thr; drive_amt = drv; kill_amt = kill; riser_amt = riser; gate_amt = gate;
+    drum_decay_mul = decay; pitch_add = pitch + (float)ifloor(riser * riser * 12.0f);
+    roll_zone = (uint8_t)roll; roll_pitch = rp; density = dens; swing_amount = swing;
+    acid_cut_add = acut; acid_res_add = ares; acid_env_add = aenv;
+    for (unsigned t = 0; t < CJ_TRACKS; ++t) {
+        float target = (cj.mute & (1U << t)) ? 0.0f : p01(cj.level[t]);
+        if (t == T_KICK || t == T_ACID) target *= 1.0f - kill;
+        track_gain[t] += (target - track_gain[t]) * 0.25f;   /* per block: ~10 ms */
+    }
+}
+
+CJ_INLINE void svf(float *s, float g, float k, float in, float *lp, float *bp)
+{
+    float a1 = 1.0f / (1.0f + g * (g + k)), a2 = g * a1, a3 = g * a2;
+    float v3 = in - s[1], v1 = a1 * s[0] + a2 * v3, v2 = s[1] + a2 * s[0] + a3 * v3;
+    s[0] = 2.0f * v1 - s[0]; s[1] = 2.0f * v2 - s[1];
+    *lp = v2; *bp = v1;
+}
+
+static FM1_AUDIO_CODE void master_render(unsigned frames)
+{
+    /* Delay: mono send in, ping-pong out, at half rate. */
+    float ret = p01(cj.fx[2]) * 1.4f;
+    float fb = clampf(p01(cj.fx[1]) * 0.9f + throw_amt * 0.25f, 0.0f, 0.97f);
+    float send_boost = 1.0f + throw_amt * 3.0f;
+    unsigned ti = cj.fx[0] & 7U;
+    float target = SR * 0.5f * 60.0f / (float)cj.tempo * delay_beats[ti];
+    if (target > DELAY_LEN - 2) target = DELAY_LEN - 2;
+    if (delay_time <= 0.0f) delay_time = target;
+    for (unsigned n = 0; n + 1U < frames; n += 2U) {
+        delay_time += (target - delay_time) * 0.001f;
+        unsigned d = (unsigned)delay_time;
+        unsigned r = (delay_pos + DELAY_LEN - d) & (DELAY_LEN - 1U);
+        float wl = (float)delay_l[r] * (1.0f / 16384.0f), wr = (float)delay_r[r] * (1.0f / 16384.0f);
+        delay_lp_l += (wl - delay_lp_l) * 0.6f;
+        delay_lp_r += (wr - delay_lp_r) * 0.6f;
+        float in = (bus_send[n] + bus_send[n + 1U]) * 0.5f * send_boost;
+        delay_l[delay_pos] = (int16_t)(clampf(in + delay_lp_r * fb, -1.9f, 1.9f) * 16384.0f);
+        delay_r[delay_pos] = (int16_t)(clampf(delay_lp_l * fb, -1.9f, 1.9f) * 16384.0f);
+        delay_pos = (delay_pos + 1U) & (DELAY_LEN - 1U);
+        out_l[n] += (delay_prev_l + wl) * 0.5f * ret;
+        out_r[n] += (delay_prev_r + wr) * 0.5f * ret;
+        out_l[n + 1U] += wl * ret;
+        out_r[n + 1U] += wr * ret;
+        delay_prev_l = wl; delay_prev_r = wr;
+    }
+    /* Riser, master filter, drive, crush. */
+    float lpg = prewarp(master_lp), hpg = prewarp(master_hp);
+    unsigned use_lp = master_lp < 19000.0f, use_hp = master_hp > 25.0f;
+    float rg = prewarp(300.0f * fexp2(riser_amt * 5.0f)), rl = riser_amt * riser_amt * 0.6f;
+    float drive = 1.0f + drive_amt * 5.0f, dcomp = 1.0f / (1.0f + drive_amt * 1.8f);
+    for (unsigned n = 0; n < frames; ++n) {
+        float l = out_l[n], r = out_r[n], lo, bp;
+        if (rl > 0.0f) { svf(rbp, rg, 0.25f, noise(), &lo, &bp); l += bp * rl; r += bp * rl; }
+        if (use_lp) { svf(flp, lpg, 1.0f, l, &l, &bp); svf(flp + 2, lpg, 1.0f, r, &r, &bp); }
+        if (use_hp) {
+            svf(fhp, hpg, 1.0f, l, &lo, &bp); l -= lo;
+            svf(fhp + 2, hpg, 1.0f, r, &lo, &bp); r -= lo;
+        }
+        if (drive_amt > 0.0f) { l = soft(l * drive) * dcomp * 1.6f; r = soft(r * drive) * dcomp * 1.6f; }
+        out_l[n] = l; out_r[n] = r;
+    }
+    if (crush_amt > 0.0f) {
+        float rate = 1.0f - crush_amt * 0.94f, levels = fexp2(12.0f - crush_amt * 9.0f), inv = 1.0f / levels;
         for (unsigned n = 0; n < frames; ++n) {
             crush_phase += rate;
             if (crush_phase >= 1.0f) {
@@ -787,22 +1048,58 @@ static FM1_AUDIO_CODE void fx_render(unsigned frames)
                 crush_hold_l = (float)ifloor(out_l[n] * levels + 0.5f) * inv;
                 crush_hold_r = (float)ifloor(out_r[n] * levels + 0.5f) * inv;
             }
-            out_l[n] = crush_hold_l;
-            out_r[n] = crush_hold_r;
+            out_l[n] = crush_hold_l; out_r[n] = crush_hold_r;
         }
     }
 }
 
 /* ------------------------------------------------------------ greeting */
-static int16_t ulaw_table[256]; /* RAM bss, filled at init */
-static float hello_pos;
-static unsigned hello_active;
+/* 16 kHz IMA ADPCM, low nibble first. */
+static const int16_t ima_step[89] FM1_AUDIO_DATA = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97,
+    107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724,
+    796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026,
+    4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500,
+    20350, 22385, 24623, 27086, 29794, 32767};
+static const int8_t ima_index[16] FM1_AUDIO_DATA = {-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
+static struct { int predictor, index; unsigned decoded; float pos, prev, cur; uint8_t active; } hello;
+
+static FM1_AUDIO_CODE float hello_next(void)
+{
+    unsigned i = hello.decoded++;
+    unsigned code = (cj_hello_adpcm[i >> 1] >> ((i & 1U) * 4U)) & 15U;
+    int step = ima_step[hello.index], diff = step >> 3;
+    if (code & 4U) diff += step;
+    if (code & 2U) diff += step >> 1;
+    if (code & 1U) diff += step >> 2;
+    hello.predictor += (code & 8U) ? -diff : diff;
+    if (hello.predictor > 32767) hello.predictor = 32767;
+    if (hello.predictor < -32768) hello.predictor = -32768;
+    hello.index += ima_index[code];
+    if (hello.index < 0) hello.index = 0;
+    if (hello.index > 88) hello.index = 88;
+    return (float)hello.predictor * (0.9f / 32768.0f);
+}
+static FM1_AUDIO_CODE void hello_render(unsigned frames)
+{
+    const float step = (float)CJ_HELLO_RATE * INV_SR;
+    for (unsigned n = 0; n < frames && hello.active; ++n) {
+        while (hello.pos >= 1.0f) {
+            if (hello.decoded + 1U >= CJ_HELLO_SAMPLES) { hello.active = 0; cj.greeting = 0; break; }
+            hello.prev = hello.cur;
+            hello.cur = hello_next();
+            hello.pos -= 1.0f;
+        }
+        float x = hello.prev + (hello.cur - hello.prev) * hello.pos;
+        out_l[n] += x; out_r[n] += x;
+        hello.pos += step;
+    }
+}
 
 /* --------------------------------------------------------- scope/meter */
 enum { SCOPE = 256 };
 static int8_t scope[SCOPE];
 static unsigned scope_pos, scope_decim;
-static unsigned peak_level;
 
 void cj_scope_read(int8_t *out, unsigned count)
 {
@@ -811,11 +1108,9 @@ void cj_scope_read(int8_t *out, unsigned count)
 }
 unsigned cj_step_phase(void)
 {
-    if (!seq.duration) return 0;
-    uint32_t done = seq.duration - seq.remaining;
-    return (unsigned)(done * 255U / seq.duration);
+    if (!clk.duration) return 0;
+    return (unsigned)((clk.duration - clk.remaining) * 255U / clk.duration);
 }
-unsigned cj_output_peak(void) { return peak_level; }
 
 /* ------------------------------------------------------------- render */
 static FM1_AUDIO_CODE void handle_events(void)
@@ -826,18 +1121,28 @@ static FM1_AUDIO_CODE void handle_events(void)
         uint8_t type = rings[q].e[r].type, a = rings[q].e[r].a, b = rings[q].e[r].b;
         rings[q].read = (r + 1U) % EVENTS;
         switch (type) {
-        case CJ_EV_NOTE_ON: engine_on(a, (float)b * (1.0f / 127.0f), 0); break;
-        case CJ_EV_NOTE_OFF: engine_off(a); break;
-        case CJ_EV_ALL_OFF: engine_all_off(); seq.sounding = -1; break;
-        case CJ_EV_START: seq.started = 0; seq.remaining = 0; seq.intro = 0; cj.playing = 1; break;
+        /* Live notes: b bit 7 selects the SYNTH track, else ACID. */
+        case CJ_EV_NOTE_ON:
+            if (b & 0x80U) synth_on(a, (float)(b & 0x7fU) * (1.0f / 127.0f), 0);
+            else acid_on(a, (b & 0x7fU) > 110U ? 1.0f : 0.7f, 0);
+            break;
+        case CJ_EV_NOTE_OFF:
+            if (b & 0x80U) poly_off(a + (int)pitch_add); else acid_off(a);
+            break;
+        case CJ_EV_DRUM: if (a < CJ_DRUMS) hit_track(a, (float)b * (1.0f / 127.0f), 0); break;
+        case CJ_EV_ALL_OFF: voices_release(); acid_note = -1; chord_count = 0; break;
+        case CJ_EV_START: clk.started = 0; clk.remaining = 0; cj.playing = 1; break;
         case CJ_EV_STOP: seq_stop(); break;
         case CJ_EV_ENGINE:
-            engine_all_off();
-            seq.sounding = -1;
-            for (unsigned i = 0; i < VOICES; ++i) voice[i].active = 0;
-            cur_engine = a < CJ_ENGINES ? a : 0;
+            synth_release();
+            for (unsigned i = 0; i < VOICES; ++i) voice[i].gate = voice[i].active = 0;
+            cur_engine = a >= CJ_NEON && a < CJ_ENGINES ? a : CJ_NEON;
             break;
-        case CJ_EV_HELLO: hello_pos = 0.0f; hello_active = 1; cj.greeting = 1; seq.intro = b; break;
+        case CJ_EV_HELLO:
+            memset(&hello, 0, sizeof hello);
+            hello.active = CJ_HELLO_SAMPLES > 2U; hello.pos = 1.0f;
+            cj.greeting = hello.active;
+            break;
         default: break;
         }
     }
@@ -850,77 +1155,59 @@ FM1_AUDIO_CODE void cj_render(int32_t *output)
         return;
     }
     handle_events();
-    for (unsigned n = 0; n < FM1_BLOCK_FRAMES; ++n) out_l[n] = out_r[n] = 0.0f;
-    /* Sequencer events land on 32-frame (0.7 ms) boundaries. */
+    macros_update();
+    /* 32-frame slices: sequencer events land within 0.7 ms. */
     for (unsigned base = 0; base < FM1_BLOCK_FRAMES; base += 32U) {
         for (unsigned n = 0; n < 32U; ++n) seq_sample();
-        /* Engines add into out_l/out_r from index 0: render the slice there. */
         for (unsigned n = 0; n < 32U; ++n) out_l[n] = out_r[n] = 0.0f;
-        switch (cur_engine) {
-        case CJ_ACID: acid_render(32U); break;
-        case CJ_NEON: neon_render(32U); break;
-        case CJ_FOLD: fold_render(32U); break;
-        default: string_render(32U); break;
-        }
-        for (unsigned n = 0; n < 32U; ++n) {
-            slice_l[base + n] = out_l[n];
-            slice_r[base + n] = out_r[n];
-        }
+        acid_render(32U);
+        for (unsigned n = 0; n < 32U; ++n) { bus_acid[base + n] = out_l[n]; out_l[n] = out_r[n] = 0.0f; }
+        synth_render(32U);
+        for (unsigned n = 0; n < 32U; ++n) { bus_syl[base + n] = out_l[n]; bus_syr[base + n] = out_r[n]; }
+        drums_render(bus_drum + base, bus_l + base, bus_r + base, bus_send + base, track_gain, 32U);
     }
-    for (unsigned n = 0; n < FM1_BLOCK_FRAMES; ++n) { out_l[n] = slice_l[n]; out_r[n] = slice_r[n]; }
-    fx_render(FM1_BLOCK_FRAMES);
-    if (hello_active) {
-        const float step = (float)CJ_HELLO_RATE * INV_SR;
-        for (unsigned n = 0; n < FM1_BLOCK_FRAMES; ++n) {
-            unsigned i = (unsigned)hello_pos;
-            if (i + 1U >= CJ_HELLO_SAMPLES) {
-                hello_active = 0;
-                cj.greeting = 0;
-                if (seq.intro) { seq.started = 0; seq.remaining = 0; cj.playing = 1; }
-                break;
-            }
-            float f = hello_pos - (float)i;
-            float a = (float)ulaw_table[cj_hello_ulaw[i]], b = (float)ulaw_table[cj_hello_ulaw[i + 1U]];
-            float x = (a + (b - a) * f) * (0.9f / 32768.0f);
-            out_l[n] += x;
-            out_r[n] += x;
-            hello_pos += step;
-        }
-    }
-    unsigned peak = 0;
+    /* Mix: synth through the trance gate, sends into the delay. */
+    float ga = track_gain[T_ACID], gs = track_gain[T_SYNTH];
+    float sa = p01(cj.send[T_ACID]) * ga, ss = p01(cj.send[T_SYNTH]) * gs;
+    static const uint16_t gate_bits = 0xb6dbU;
+    float gate_target = (gate_bits >> (cj.play_step & 15U)) & 1U ? 1.0f : 1.0f - gate_amt;
+    if (!cj.playing) gate_target = 1.0f;
     for (unsigned n = 0; n < FM1_BLOCK_FRAMES; ++n) {
-        float l = clampf(out_l[n], -1.0f, 1.0f), r = clampf(out_r[n], -1.0f, 1.0f);
-        int32_t li = (int32_t)(l * 8388000.0f), ri = (int32_t)(r * 8388000.0f);
-        output[2U * n] = li;
-        output[2U * n + 1U] = ri;
-        unsigned a = (unsigned)(li < 0 ? -li : li) >> 16;
-        if (a > peak) peak = a;
+        gate_gain += (gate_target - gate_gain) * 0.02f;
+        float syl = bus_syl[n] * gate_gain, syr = bus_syr[n] * gate_gain;
+        out_l[n] = (bus_drum[n] + bus_l[n]) * 0.8f + bus_acid[n] * ga + syl * gs;
+        out_r[n] = (bus_drum[n] + bus_r[n]) * 0.8f + bus_acid[n] * ga + syr * gs;
+        bus_send[n] += bus_acid[n] * sa + (syl + syr) * 0.5f * ss;
+    }
+    master_render(FM1_BLOCK_FRAMES);
+    hello_render(FM1_BLOCK_FRAMES);
+    for (unsigned n = 0; n < FM1_BLOCK_FRAMES; ++n) {
+        float l = soft(out_l[n] * 0.9f), r = soft(out_r[n] * 0.9f);
+        output[2U * n] = (int32_t)(l * 8388000.0f);
+        output[2U * n + 1U] = (int32_t)(r * 8388000.0f);
         if (++scope_decim >= 2U) {
             scope_decim = 0;
             scope[scope_pos] = (int8_t)clampf((l + r) * 80.0f, -127.0f, 127.0f);
             scope_pos = (scope_pos + 1U) % SCOPE;
         }
     }
-    peak_level = peak > peak_level ? peak : (peak_level * 15U + peak) / 16U;
 }
 
 void cj_dsp_init(void)
 {
-    /* G.711 mu-law decode table. */
-    for (unsigned i = 0; i < 256; ++i) {
-        unsigned u = ~i & 0xffU;
-        int t = (int)(((u & 0x0fU) << 3) + 0x84U) << ((u & 0x70U) >> 4);
-        ulaw_table[i] = (int16_t)((u & 0x80U) ? 0x84 - t : t - 0x84);
-    }
     memset(&acid, 0, sizeof acid);
     memset(voice, 0, sizeof voice);
     memset(ks_line, 0, sizeof ks_line);
     memset(delay_l, 0, sizeof delay_l);
     memset(delay_r, 0, sizeof delay_r);
-    memset(&seq, 0, sizeof seq);
-    seq.sounding = -1;
+    memset(drums, 0, sizeof drums);
+    memset(ratchet, 0, sizeof ratchet);
+    memset(&clk, 0, sizeof clk);
+    memset(&hello, 0, sizeof hello);
+    acid_note = -1; chord_count = 0; acid_gate_left = synth_gate_left = 0;
     acid.target = acid.pitch = 36.0f;
     cur_engine = cj.engine;
+    for (unsigned t = 0; t < CJ_TRACKS; ++t) track_gain[t] = 0.0f;
     rings[0].read = rings[0].write;
     rings[1].read = rings[1].write;
 }

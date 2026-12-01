@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
- * CalmVave: Calmy Jane panel. Entry gesture, greeting splash, synth menu,
- * parameter pages and the step sequencer editor. Control task only. */
+ * CalmVave: Calmy Jane panel - an 8-track techno groovebox. Entry gesture,
+ * greeting splash, perform view with eight coloured lanes and four macro
+ * knobs, mute mode, track editing, presets and master FX. Control task only. */
 #include "cj_int.h"
 #define CJ_SMALL __attribute__((minsize))
 #include <string.h>
@@ -14,29 +15,32 @@ enum { BACK = 0x0000, PANEL = 0x18e3, TEXT = 0xef5d, ACCENT = 0x07ff, DIM = 0x73
        GREEN = 0x07e0, AMBER = 0xfd20, RED = 0xf800, PINK = 0xf81f, DEEP = 0x0841,
        PLAYHEAD = 0x0320, TRANSPARENT = 0x0821 };
 
-enum { P_SPLASH, P_MENU, P_EDIT, P_ENV, P_MOD, P_FX, P_SEQ };
+enum { P_SPLASH, P_PLAY, P_EDIT, P_FX, P_PRESET };
 
 static const uint8_t white_keys[16] = {0, 2, 4, 6, 7, 9, 11, 12, 14, 16, 18, 19, 21, 23, 24, 26};
 static const uint8_t black_keys[11] = {1, 3, 5, 8, 10, 13, 15, 17, 20, 22, 25};
-static const char *const black_labels[11] = {"ACC", "SLD", "TIE", "OCT-", "OCT+", "<<", ">>", "GEN", "MUT", "CLR", "X2"};
 
 static struct {
-    uint8_t initialised, active, page, edit_page, seq_page, menu, rec, cursor, step_page;
+    uint8_t initialised, active, page, edit_page, fx_page, preset_cursor, track;
+    uint8_t rec, keys_mode, accent_mode, mute_latched, mute_hold, mute_used, arp_long;
     int8_t octave;
+    uint8_t last_step[CJ_TRACKS];
+    int8_t note[CJ_TRACKS];
+    uint8_t hit_show;
+    uint32_t hit_at, arp_at, evolved_bar;
     uint32_t combo_since, combo_fired;
     uint32_t prev_buttons, prev_keys, ignore_buttons;
     uint8_t key_note[27];
     uint32_t splash_until, entered_at;
     const char *notice;
     uint32_t notice_until;
-    char notice_text[40];
-    uint8_t glo_used;
     /* painter */
     uint32_t band_hash[15];
     uint8_t band, frame_running;
     uint32_t frame_at;
     uint8_t led[41], led_valid;
 } ui;
+static uint8_t frame_hits;
 
 /* ------------------------------------------------------------ painter */
 enum { ROWS = 16, BANDS = FM1_SCREEN_HEIGHT / ROWS };
@@ -156,130 +160,206 @@ CJ_SMALL static void note_name(int midi, char *out)
     number(out + strlen(out), midi / 12 - 1);
 }
 
-/* --------------------------------------------------------- parameters */
-CJ_SMALL static const struct cj_param *page_param(unsigned col, unsigned *value_index, uint8_t **store)
-{
-    const struct cj_engine_desc *e = &cj_engines[cj.engine];
-    unsigned index;
-    if (ui.page == P_FX) { *store = cj.fx; *value_index = col; return &cj_fx_param[col]; }
-    if (ui.page == P_ENV) index = CJ_PARAM_ENV + col;
-    else if (ui.page == P_MOD) index = CJ_PARAM_MOD + col;
-    else index = ui.edit_page * CJ_PAGE_PARAMS + col;
-    *store = cj.param[cj.engine];
-    *value_index = index;
-    return &e->param[index];
-}
-CJ_SMALL static void param_value(const struct cj_param *p, unsigned v, char *out)
-{
-    switch (p->kind) {
-    case CJ_LIST: strcpy(out, p->names[v <= p->max ? v : 0]); break;
-    case CJ_BIPOLAR: {
-        int c = (int)v - (int)p->max / 2;
-        if (c > 0) { *out++ = '+'; }
-        number(out, c);
-        break;
-    }
-    case CJ_OFF_NUM: if (!v) { strcpy(out, "OFF"); break; } /* fall through */
-    default: number(out, (int)v); break;
-    }
-}
-CJ_SMALL static int accelerate(int delta, unsigned max)
+
+/* ------------------------------------------------------------ helpers */
+CJ_SMALL static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+CJ_SMALL static int accelerate(int delta, unsigned span)
 {
     int a = delta < 0 ? -delta : delta;
-    if (max < 32U) return delta;
+    if (span < 32U) return delta;
     return delta * (a >= 3 ? 4 : a == 2 ? 2 : 1);
-}
-CJ_SMALL static void adjust(uint8_t *value, int delta, unsigned max)
-{
-    int v = (int)*value + delta;
-    *value = (uint8_t)(v < 0 ? 0 : v > (int)max ? (int)max : v);
 }
 CJ_SMALL static void say(const char *message)
 {
     ui.notice = message;
     ui.notice_until = frame_now + 1500U;
 }
-
-/* ----------------------------------------------------------- sequence */
 CJ_SMALL static struct cj_pattern *pattern(void) { return &cj.pat[cj.pattern % CJ_PATTERNS]; }
-CJ_SMALL static unsigned pattern_length(void) { unsigned l = pattern()->length; return l ? l : 16U; }
-CJ_SMALL static int step_root(void) { return (int)cj_engines[cj.engine].root + cj.root_shift; }
+CJ_SMALL static unsigned track_length(unsigned t) { unsigned l = pattern()->length[t]; return l ? l : 16U; }
 
-CJ_SMALL static void select_engine(unsigned engine)
+/* --------------------------------------------------- virtual parameters */
+/* Every knob on every page maps to one of these. */
+enum {
+    V_NONE, V_NOTE, V_LENGTH, V_LEVEL, V_SEND, V_TUNE, V_DECAY, V_TONE, V_DRIVE,
+    V_ENGINE, V_CHORD, V_GATE, V_TEMPO, V_SWING, V_DTIME, V_FDBK, V_RETURN, V_CRUSH,
+    V_ROOT, V_SCALE, V_ENG = 64 /* + engine parameter index */
+};
+static const char *const engine_names[] = {"ACID", "NEON", "FOLD", "STRNG"};
+static const char *const chord_names[] = {"NOTE", "MIN", "MIN7", "SUS4", "MADD9"};
+
+CJ_SMALL static unsigned edit_pages(void)
 {
-    if (engine >= CJ_ENGINES) return;
-    cj.engine = (uint8_t)engine;
-    ui.menu = (uint8_t)engine;
-    ui.octave = cj_engines[engine].key_octave;
-    if (ui.edit_page >= cj_engines[engine].edit_pages) ui.edit_page = 0;
-    (void)cj_event(CJ_EV_ENGINE, (uint8_t)engine, 0);
+    if (ui.track < CJ_DRUMS) return 2;
+    unsigned engine = ui.track == T_ACID ? CJ_ACID : cj.engine;
+    return 1U + (ui.track == T_SYNTH) + cj_engines[engine].edit_pages + 2U;
 }
+CJ_SMALL static unsigned knob_id(unsigned col)
+{
+    if (ui.page == P_FX) {
+        static const uint8_t fx[2][4] = {{V_TEMPO, V_SWING, V_DTIME, V_FDBK}, {V_RETURN, V_CRUSH, V_ROOT, V_SCALE}};
+        return fx[ui.fx_page & 1U][col];
+    }
+    if (ui.page == P_PRESET) return col == 0 ? V_TEMPO : col == 1 ? V_SWING : V_NONE;
+    unsigned page = ui.edit_page;
+    if (page == 0) { static const uint8_t first[4] = {V_NOTE, V_LENGTH, V_LEVEL, V_SEND}; return first[col]; }
+    if (ui.track < CJ_DRUMS) return V_TUNE + col;
+    if (ui.track == T_SYNTH) {
+        if (page == 1) { static const uint8_t setup[4] = {V_ENGINE, V_CHORD, V_GATE, V_NONE}; return setup[col]; }
+        --page;
+    }
+    unsigned engine = ui.track == T_ACID ? CJ_ACID : cj.engine;
+    unsigned edit = cj_engines[engine].edit_pages;
+    unsigned index = page - 1U < edit ? (page - 1U) * CJ_PAGE_PARAMS + col
+                     : page - 1U == edit ? CJ_PARAM_ENV + col : CJ_PARAM_MOD + col;
+    return V_ENG + index;
+}
+CJ_SMALL static const char *page_title(void)
+{
+    if (ui.edit_page == 0) return "STEP";
+    if (ui.track < CJ_DRUMS) return "SOUND";
+    unsigned page = ui.edit_page;
+    if (ui.track == T_SYNTH) { if (page == 1) return "SETUP"; --page; }
+    unsigned engine = ui.track == T_ACID ? CJ_ACID : cj.engine;
+    unsigned edit = cj_engines[engine].edit_pages;
+    return cj_engines[engine].page_title[page - 1U < edit ? page - 1U : page - 1U == edit ? CJ_EDIT_PAGES : CJ_EDIT_PAGES + 1U];
+}
+/* Name, range and current value of a virtual parameter. */
+CJ_SMALL static const char *vp_info(unsigned id, int *value, int *lo, int *hi)
+{
+    struct cj_step *s = &pattern()->step[ui.track][ui.last_step[ui.track] % CJ_STEPS];
+    unsigned engine = ui.track == T_ACID ? CJ_ACID : cj.engine;
+    *lo = 0; *hi = 127; *value = 0;
+    switch (id) {
+    case V_NOTE: *lo = -24; *hi = 36; *value = s->note; return ui.track == T_PERC || cj_melodic(ui.track) ? "NOTE" : "";
+    case V_LENGTH: *lo = 1; *hi = 16; *value = (int)track_length(ui.track); return "LENGTH";
+    case V_LEVEL: *value = cj.level[ui.track]; return "LEVEL";
+    case V_SEND: *value = cj.send[ui.track]; return "DELAY";
+    case V_TUNE: case V_DECAY: case V_TONE: case V_DRIVE:
+        *value = cj.drum[ui.track][id - V_TUNE]; return cj_drum_param[id - V_TUNE].name;
+    case V_ENGINE: *lo = 1; *hi = 3; *value = cj.engine; return "ENGINE";
+    case V_CHORD: *hi = 4; *value = cj.chord; return "CHORD";
+    case V_GATE: *lo = 10; *hi = 100; *value = cj.gate; return "GATE";
+    case V_TEMPO: *lo = 60; *hi = 200; *value = cj.tempo; return "TEMPO";
+    case V_SWING: *hi = 50; *value = cj.swing; return "SWING";
+    case V_DTIME: case V_FDBK: case V_RETURN: case V_CRUSH:
+        *hi = cj_fx_param[id - V_DTIME].max; *value = cj.fx[id - V_DTIME]; return cj_fx_param[id - V_DTIME].name;
+    case V_ROOT: *lo = 36; *hi = 59; *value = cj.root; return "ROOT";
+    case V_SCALE: *hi = CJ_SCALES - 1; *value = cj.scale; return "SCALE";
+    default:
+        if (id >= V_ENG) {
+            const struct cj_param *p = &cj_engines[engine].param[id - V_ENG];
+            *hi = p->max; *value = cj.param[engine][id - V_ENG];
+            return p->max ? p->name : "";
+        }
+        return "";
+    }
+}
+CJ_SMALL static void vp_set(unsigned id, int v)
+{
+    struct cj_pattern *pat = pattern();
+    struct cj_step *s = &pat->step[ui.track][ui.last_step[ui.track] % CJ_STEPS];
+    unsigned engine = ui.track == T_ACID ? CJ_ACID : cj.engine;
+    switch (id) {
+    case V_NOTE:
+        if (!(ui.track == T_PERC || cj_melodic(ui.track))) break;
+        s->note = (int8_t)v; s->flags |= CJ_GATE; ui.note[ui.track] = (int8_t)v;
+        break;
+    case V_LENGTH: pat->length[ui.track] = (uint8_t)v; break;
+    case V_LEVEL: cj.level[ui.track] = (uint8_t)v; break;
+    case V_SEND: cj.send[ui.track] = (uint8_t)v; break;
+    case V_TUNE: case V_DECAY: case V_TONE: case V_DRIVE: cj.drum[ui.track][id - V_TUNE] = (uint8_t)v; break;
+    case V_ENGINE: if (cj.engine != v) { cj.engine = (uint8_t)v; (void)cj_event(CJ_EV_ENGINE, cj.engine, 0); } break;
+    case V_CHORD: cj.chord = (uint8_t)v; break;
+    case V_GATE: cj.gate = (uint8_t)v; break;
+    case V_TEMPO: cj.tempo = (uint16_t)v; break;
+    case V_SWING: cj.swing = (uint8_t)v; break;
+    case V_DTIME: case V_FDBK: case V_RETURN: case V_CRUSH: cj.fx[id - V_DTIME] = (uint8_t)v; break;
+    case V_ROOT: cj.root = (uint8_t)v; break;
+    case V_SCALE: cj.scale = (uint8_t)v; break;
+    default: if (id >= V_ENG) cj.param[engine][id - V_ENG] = (uint8_t)v; break;
+    }
+}
+CJ_SMALL static void vp_text(unsigned id, int v, char *out)
+{
+    static const char *const notes[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    unsigned engine = ui.track == T_ACID ? CJ_ACID : cj.engine;
+    switch (id) {
+    case V_NOTE:
+        if (!(ui.track == T_PERC || cj_melodic(ui.track))) { strcpy(out, "-"); return; }
+        note_name(cj_track_root(ui.track) + v, out); return;
+    case V_ENGINE: strcpy(out, engine_names[v & 3]); return;
+    case V_CHORD: strcpy(out, chord_names[v % 5]); return;
+    case V_DTIME: strcpy(out, cj_fx_param[0].names[v & 7]); return;
+    case V_CRUSH: if (!v) { strcpy(out, "OFF"); return; } break;
+    case V_ROOT: strcpy(out, notes[v % 12]); return;
+    case V_SCALE: strcpy(out, cj_scale_names[v % CJ_SCALES]); return;
+    default:
+        if (id >= V_ENG) {
+            const struct cj_param *p = &cj_engines[engine].param[id - V_ENG];
+            if (p->kind == CJ_LIST) { strcpy(out, p->names[v <= p->max ? v : 0]); return; }
+            if (p->kind == CJ_BIPOLAR) { int c = v - (int)p->max / 2; if (c > 0) *out++ = '+'; number(out, c); return; }
+        }
+        break;
+    }
+    number(out, v);
+}
+CJ_SMALL static void macro_text(unsigned m, char *out)
+{
+    int v = cj.macro[m];
+    switch (cj.macro_id[m]) {
+    case M_FILTER:
+        if (v < 60) { strcpy(out, "LP"); number(out + 2, 60 - v); }
+        else if (v > 68) { strcpy(out, "HP"); number(out + 2, v - 68); }
+        else strcpy(out, "OPEN");
+        return;
+    case M_ROLL: { static const char *const z[5] = {"OFF", "1/8", "1/16", "1/32", "1/48"};
+        strcpy(out, z[v < 13 ? 0 : v < 45 ? 1 : v < 76 ? 2 : v < 108 ? 3 : 4]); return; }
+    case M_DENSITY: case M_DECAY: { int c = v - 64; if (c > 0) *out++ = '+'; number(out, c); return; }
+    case M_PITCH: { int c = (v - 64) * 24 / 128; if (c > 0) *out++ = '+'; number(out, c); return; }
+    default: if (!v) { strcpy(out, "OFF"); return; } number(out, v); return;
+    }
+}
+
+/* --------------------------------------------------------- sequencing */
 CJ_SMALL static void release_live_keys(void)
 {
     for (unsigned k = 0; k < 27; ++k)
-        if (ui.key_note[k] != 0xff) { (void)cj_event(CJ_EV_NOTE_OFF, ui.key_note[k], 0); ui.key_note[k] = 0xff; }
+        if (ui.key_note[k] != 0xff) {
+            (void)cj_event(CJ_EV_NOTE_OFF, ui.key_note[k] & 0x7fU, ui.key_note[k] & 0x80U ? 0x80U : 0U);
+            ui.key_note[k] = 0xff;
+        }
 }
 CJ_SMALL static void toggle_play(void)
 {
     if (cj.playing) { (void)cj_event(CJ_EV_STOP, 0, 0); say("STOP"); }
     else { (void)cj_event(CJ_EV_START, 0, 0); say("PLAY"); }
 }
-CJ_SMALL static void record_note(int midi)
+CJ_SMALL static void select_track(unsigned t)
 {
-    struct cj_pattern *p = pattern();
-    unsigned length = pattern_length();
-    int rel = midi - step_root() - (cj.playing ? cj.transpose : 0);
-    if (rel < -24) rel = -24;
-    if (rel > 48) rel = 48;
-    unsigned step = ui.cursor % length;
-    if (cj.playing) {
-        step = cj.play_step % length;
-        if (cj_step_phase() > 140U) step = (step + 1U) % length;  /* quantize forward */
-    }
-    p->step[step].note = (int8_t)rel;
-    p->step[step].flags = (uint8_t)((p->step[step].flags & (CJ_ACCENT | CJ_SLIDE)) | CJ_GATE);
-    if (!cj.playing) ui.cursor = (uint8_t)((step + 1U) % length);
-    else ui.cursor = (uint8_t)step;
-    ui.step_page = (uint8_t)(ui.cursor / 16U);
+    ui.track = (uint8_t)(t % CJ_TRACKS);
+    if (ui.edit_page >= edit_pages()) ui.edit_page = 0;
+    if (!cj.playing && ui.track < CJ_DRUMS) (void)cj_event(CJ_EV_DRUM, ui.track, 100);
 }
-CJ_SMALL static void seq_black_key(unsigned function)
+CJ_SMALL static void step_key(unsigned step)
 {
     struct cj_pattern *p = pattern();
-    unsigned length = pattern_length();
-    struct cj_step *s = &p->step[ui.cursor % length];
-    switch (function) {
-    case 0: s->flags ^= CJ_ACCENT; s->flags |= CJ_GATE; say(s->flags & CJ_ACCENT ? "ACCENT ON" : "ACCENT OFF"); break;
-    case 1: s->flags ^= CJ_SLIDE; s->flags |= CJ_GATE; say(s->flags & CJ_SLIDE ? "SLIDE ON" : "SLIDE OFF"); break;
-    case 2: s->flags ^= CJ_TIE; s->flags |= CJ_GATE; say(s->flags & CJ_TIE ? "TIE ON" : "TIE OFF"); break;
-    case 3: if (s->note > -24) s->note = (int8_t)(s->note - 12); s->flags |= CJ_GATE; say("STEP OCTAVE DOWN"); break;
-    case 4: if (s->note < 36) s->note = (int8_t)(s->note + 12); s->flags |= CJ_GATE; say("STEP OCTAVE UP"); break;
-    case 5: cj_pattern_shift(p, -1); say("SHIFT LEFT"); break;
-    case 6: cj_pattern_shift(p, 1); say("SHIFT RIGHT"); break;
-    case 7: cj_pattern_generate(p, cj.engine); say("NEW GROOVE GENERATED"); break;
-    case 8: cj_pattern_mutate(p); say("MUTATED"); break;
-    case 9: cj_pattern_clear(p); say("PATTERN CLEARED"); break;
-    default:
-        if (length <= 16U) {
-            for (unsigned i = 0; i < length; ++i) p->step[i + length] = p->step[i];
-            p->length = (uint8_t)(length * 2U);
-            say("LENGTH DOUBLED");
-        } else say("ALREADY 32 STEPS");
-        break;
-    }
+    unsigned t = ui.track;
+    if (step >= track_length(t)) { say("PAST THE TRACK LENGTH"); return; }
+    struct cj_step *s = &p->step[t][step];
+    if (ui.accent_mode) { s->flags ^= CJ_ACCENT; s->flags |= CJ_GATE; }
+    else if (s->flags & CJ_GATE) s->flags = 0;
+    else { s->flags = CJ_GATE; s->note = ui.note[t]; }
+    ui.last_step[t] = (uint8_t)step;
 }
-CJ_SMALL static void seq_step_key(unsigned slot)
+/* REC with keys: write into the step under the playhead (or the next one). */
+CJ_SMALL static void record_hit(int note)
 {
-    struct cj_pattern *p = pattern();
-    unsigned length = pattern_length();
-    unsigned step = ui.step_page * 16U + slot;
-    if (step >= length) { say("PAST PATTERN END"); return; }
-    struct cj_step *s = &p->step[step];
-    if (!(s->flags & CJ_GATE)) {
-        s->flags |= CJ_GATE;
-        /* New steps take the note of the step being edited. */
-        if (ui.cursor != step && (p->step[ui.cursor % length].flags & CJ_GATE)) s->note = p->step[ui.cursor % length].note;
-    } else if (ui.cursor == step) s->flags = 0;
-    ui.cursor = (uint8_t)step;
+    unsigned t = ui.track, len = track_length(t);
+    unsigned step = cj.playing ? (cj.tick + (cj_step_phase() > 140U ? 0U : len - 1U)) % len : ui.last_step[t] % len;
+    struct cj_step *s = &pattern()->step[t][step];
+    s->flags |= CJ_GATE;
+    if (note >= -24) s->note = (int8_t)note;
+    ui.last_step[t] = (uint8_t)(cj.playing ? step : (step + 1U) % len);
 }
 
 /* ------------------------------------------------------------ entering */
@@ -288,9 +368,8 @@ CJ_SMALL static void enter(uint32_t now)
     if (!ui.initialised) {
         cj_state_defaults();
         ui.initialised = 1;
-        ui.octave = cj_engines[cj.engine].key_octave;
+        ui.track = T_KICK;
     }
-    /* Stop the stock instrument cleanly; its state is kept for the return. */
     fm1_engine_pause();
     fm1_engine_stop();
     fm1_engine_resume();
@@ -300,9 +379,8 @@ CJ_SMALL static void enter(uint32_t now)
     ui.led_valid = 0;
     ui.rec = 0;
     cj.playing = 0;
-    cj.transpose = 0;
     (void)cj_event(CJ_EV_ENGINE, cj.engine, 0);
-    (void)cj_event(CJ_EV_HELLO, 0, 1);
+    (void)cj_event(CJ_EV_HELLO, 0, 0);
     cj_set_audio_active(1);
     ui.active = 1;
     ui.page = P_SPLASH;
@@ -324,28 +402,23 @@ CJ_SMALL static void leave(void)
 CJ_SMALL static void draw_header(void)
 {
     char buf[24];
-    const struct cj_engine_desc *e = &cj_engines[cj.engine];
-    fill(0, 0, 240, 30, BACK);
+    const struct cj_preset *pr = &cj_presets[cj.preset];
     number(buf, cj.tempo);
-    text(8, 8, buf, 2, TEXT, TRANSPARENT);
-    text(46, 15, "BPM", 1, DIM, TRANSPARENT);
-    text(72, 8, e->name, 2, e->color, TRANSPARENT);
-    /* pattern + step */
+    text(6, 8, buf, 2, TEXT, TRANSPARENT);
+    text(44, 15, "BPM", 1, DIM, TRANSPARENT);
+    text(66, 4, pr->name, 1, cj_track_colors[cj.preset], TRANSPARENT);
     strcpy(buf, "P");
     number(buf + 1, cj.pattern + 1);
     if (cj.next_pattern != cj.pattern) { strcat(buf, ">"); number(buf + strlen(buf), cj.next_pattern + 1); }
-    text(150, 4, buf, 1, ACCENT, TRANSPARENT);
-    char step[8];
-    number(step, (cj.playing ? cj.play_step : ui.cursor) + 1);
-    strcpy(buf, step);
-    strcat(buf, "/");
-    number(buf + strlen(buf), (int)pattern_length());
-    text(150, 16, buf, 1, DIM, TRANSPARENT);
-    /* transport */
+    text(66, 16, buf, 1, ACCENT, TRANSPARENT);
+    strcpy(buf, "BAR ");
+    number(buf + 4, (int)(cj.bars & 7U) + 1);
+    text(108, 16, buf, 1, cj.fill ? AMBER : DIM, TRANSPARENT);
+    if (cj.evolve) text(156, 16, "EVO", 1, GREEN, TRANSPARENT);
+    if (ui.keys_mode) text(156, 4, "KEYS", 1, AMBER, TRANSPARENT);
     char glyph_play[2] = {cj.playing ? (char)1 : '-', 0};
-    text(200, 8, glyph_play, 2, cj.playing ? GREEN : DIM, TRANSPARENT);
-    if (ui.rec) { char dot[2] = {2, 0}; text(220, 8, dot, 2, RED, TRANSPARENT); }
-    if (cj.keys_transpose) text(200, 0, "TRN", 1, AMBER, TRANSPARENT);
+    text(196, 8, glyph_play, 2, cj.playing ? GREEN : DIM, TRANSPARENT);
+    if (ui.rec) { char dot[2] = {2, 0}; text(218, 8, dot, 2, RED, TRANSPARENT); }
     fill(0, 29, 240, 1, PANEL);
 }
 CJ_SMALL static void draw_knob(unsigned col, const char *label, const char *value, uint16_t color)
@@ -366,47 +439,116 @@ CJ_SMALL static void draw_scope(int y, int h, uint16_t color)
 {
     frame_rect(6, y, 228, h, PANEL);
     int mid = y + h / 2;
-    fill(8, mid, 224, 1, DEEP);
-    /* Trigger on a rising zero crossing so the waveform stands still. */
     unsigned start = 0;
     for (unsigned i = 1; i < 96U; ++i)
         if (frame_scope[i - 1] < 0 && frame_scope[i] >= 0) { start = i; break; }
     int previous = mid;
     for (int i = 0; i < 112; ++i) {
-        int v = frame_scope[start + (unsigned)i];
-        int yy = mid - v * (h / 2 - 3) / 128;
+        int yy = mid - frame_scope[start + (unsigned)i] * (h / 2 - 3) / 128;
         if (i) line(6 + 2 * i, previous, 8 + 2 * i, yy, color);
         previous = yy;
     }
 }
-CJ_SMALL static void draw_params(const char *title, unsigned page_index, unsigned page_count)
+/* Eight lanes: one per track, sixteen steps each, coloured by track. */
+CJ_SMALL static void draw_lanes(unsigned mute_view)
 {
-    const struct cj_engine_desc *e = &cj_engines[cj.engine];
-    uint16_t color = ui.page == P_FX ? ACCENT : e->color;
-    char buf[32];
-    text(8, 36, title, 2, color, TRANSPARENT);
-    if (page_count > 1) {
-        number(buf, (int)page_index + 1);
-        strcat(buf, "/");
-        number(buf + strlen(buf), (int)page_count);
-        text(206, 40, buf, 1, DIM, TRANSPARENT);
+    const struct cj_pattern *p = pattern();
+    for (unsigned t = 0; t < CJ_TRACKS; ++t) {
+        int y = 33 + (int)t * 19;
+        uint16_t color = cj_track_colors[t];
+        unsigned muted = (cj.mute >> t) & 1U, len = track_length(t);
+        unsigned flash = (frame_hits >> t) & 1U;
+        if (t == ui.track && !mute_view) fill(0, y - 1, 240, 18, 0x1082);
+        char label[6];
+        memcpy(label, cj_track_names[t], 4); label[4] = 0;
+        if (mute_view) { label[0] = (char)('1' + t); label[1] = ' '; memcpy(label + 2, cj_track_names[t], 3); label[5] = 0; }
+        fill(1, y, 27, 15, flash && !muted ? color : BACK);
+        text(2, y + 4, label, 1, flash && !muted ? BACK : muted ? PANEL : color, TRANSPARENT);
+        unsigned head = cj.playing ? (unsigned)(cj.tick + len - 1U) % len : 255U;
+        for (unsigned s = 0; s < CJ_STEPS; ++s) {
+            int x = 32 + (int)s * 13;
+            const struct cj_step *st = &p->step[t][s];
+            uint16_t c;
+            if (s >= len) c = BACK;
+            else if (st->flags & CJ_GATE) c = muted ? PANEL : (st->flags & CJ_ACCENT) ? color : dim_color(color) | 0x2104;
+            else c = (s & 4U) ? 0x0841 : 0x18c3;
+            fill(x, y + 1, 11, 13, c);
+            if ((st->flags & CJ_GATE) && (st->flags & (CJ_SLIDE | CJ_RATCHET)) && s < len)
+                fill(x + 2, y + 10, 7, 2, (st->flags & CJ_RATCHET) ? TEXT : BACK);
+            if (s == head) frame_rect(x - 1, y, 13, 15, TEXT);
+            if (t == ui.track && !mute_view && s == ui.last_step[t] && !cj.playing) frame_rect(x - 1, y, 13, 15, ACCENT);
+        }
     }
+}
+CJ_SMALL static void draw_macros(void)
+{
+    char buf[12];
+    for (unsigned m = 0; m < CJ_MACROS; ++m) {
+        macro_text(m, buf);
+        int x = 6 + 59 * (int)m, w = (int)cj.macro[m] * 54 / 127;
+        draw_knob(m, cj_macro_names[cj.macro_id[m]], buf, cj_track_colors[(m * 2U + 1U) & 7U]);
+        fill(x, 195, w, 2, TEXT);
+    }
+}
+CJ_SMALL static void draw_patterns(void)
+{
+    char buf[4];
+    for (unsigned i = 0; i < CJ_PATTERNS; ++i) {
+        int x = 6 + (int)i * 29;
+        uint16_t c = i == cj.pattern ? GREEN : i == cj.next_pattern ? AMBER : PANEL;
+        fill(x, 196, 26, 30, c);
+        buf[0] = 'P'; buf[1] = (char)('1' + i); buf[2] = 0;
+        text(x + 2, 205, buf, 2, i == cj.pattern || i == cj.next_pattern ? BACK : TEXT, TRANSPARENT);
+    }
+}
+CJ_SMALL static void draw_edit(void)
+{
+    char buf[16], title[24];
+    uint16_t color = ui.page == P_FX ? ACCENT : cj_track_colors[ui.track];
+    unsigned pages = ui.page == P_FX ? 2U : edit_pages(), page = ui.page == P_FX ? ui.fx_page : ui.edit_page;
+    if (ui.page == P_FX) strcpy(title, "MASTER FX");
+    else { strcpy(title, cj_track_names[ui.track]); strcat(title, " "); strcat(title, page_title()); }
+    text(6, 36, title, 2, color, TRANSPARENT);
+    number(buf, (int)page + 1); strcat(buf, "/"); number(buf + strlen(buf), (int)pages);
+    text(206, 40, buf, 1, DIM, TRANSPARENT);
     for (unsigned col = 0; col < 4; ++col) {
-        unsigned index;
-        uint8_t *store;
-        const struct cj_param *p = page_param(col, &index, &store);
+        unsigned id = knob_id(col);
+        int v, lo, hi;
+        const char *name = vp_info(id, &v, &lo, &hi);
         int x = 6 + 59 * (int)col;
-        if (!p->max) { draw_knob(col, "", "", PANEL); continue; }
-        unsigned v = store[index];
-        int height = 64;
-        int filled = (int)(v * (unsigned)height / p->max);
-        fill(x + 8, 56, 38, height - filled, DEEP);
-        fill(x + 8, 56 + height - filled, 38, filled, dim_color(color));
-        fill(x + 8, 56 + height - filled, 38, 2, color);
-        param_value(p, v, buf);
-        draw_knob(col, p->name, buf, color);
+        if (!id || !*name) continue;
+        int filled = (v - lo) * 60 / (hi > lo ? hi - lo : 1);
+        fill(x + 8, 58, 38, 60 - filled, DEEP);
+        fill(x + 8, 58 + 60 - filled, 38, filled, dim_color(color));
+        fill(x + 8, 58 + 60 - filled, 38, 2, color);
+        vp_text(id, v, buf);
+        draw_knob(col, name, buf, color);
     }
     draw_scope(126, 64, color);
+}
+CJ_SMALL static void draw_presets(void)
+{
+    char buf[8];
+    text(6, 34, "PRESETS", 2, TEXT, TRANSPARENT);
+    for (unsigned i = 0; i < CJ_PRESETS; ++i) {
+        int y = 52 + (int)i * 16;
+        unsigned sel = ui.preset_cursor == i;
+        if (sel) fill(4, y - 2, 232, 15, dim_color(cj_track_colors[i]));
+        buf[0] = (char)('1' + i); buf[1] = 0;
+        text(8, y + 2, buf, 1, sel ? TEXT : DIM, TRANSPARENT);
+        text(22, y + 2, cj_presets[i].name, 1, cj_track_colors[i], TRANSPARENT);
+        number(buf, cj_presets[i].tempo);
+        text(112, y + 2, buf, 1, DIM, TRANSPARENT);
+        text(136, y + 2, cj_macro_names[cj_presets[i].macro[0]], 1, sel ? TEXT : DIM, TRANSPARENT);
+        if (cj.preset == i) text(226, y + 2, "*", 1, GREEN, TRANSPARENT);
+    }
+    text(6, 182, cj_presets[ui.preset_cursor].about, 1, TEXT, TRANSPARENT);
+    for (unsigned col = 0; col < 2; ++col) {
+        int v, lo, hi;
+        const char *name = vp_info(knob_id(col), &v, &lo, &hi);
+        number(buf, v);
+        draw_knob(col, name, buf, ACCENT);
+    }
 }
 CJ_SMALL static void draw_splash(void)
 {
@@ -414,11 +556,9 @@ CJ_SMALL static void draw_splash(void)
     static const uint16_t rainbow[] = {0xf800, 0xfbe0, 0xffe0, 0x07e0, 0x07ff, 0x001f, 0xf81f, 0xf810, 0xfd20, 0x07f0};
     uint32_t t = frame_now - ui.entered_at;
     fill(0, 0, 240, 240, BACK);
-    /* Expanding rings behind the greeting. */
     for (unsigned r = 0; r < 4; ++r) {
         int radius = (int)((t / 8U + r * 40U) % 160U);
-        uint16_t c = dim_color(rainbow[(r * 3U + t / 300U) % 10U]);
-        frame_rect(120 - radius, 120 - radius, radius * 2, radius * 2, c);
+        frame_rect(120 - radius, 120 - radius, radius * 2, radius * 2, dim_color(rainbow[(r * 3U + t / 300U) % 10U]));
     }
     text_center(120, 52, "HELLO", 4, TEXT);
     int x = 120 - (text_width(hello, 2) * 3 / 2 - 3) / 2;
@@ -428,144 +568,28 @@ CJ_SMALL static void draw_splash(void)
         int wobble = phase < 12U ? (int)phase - 6 : 18 - (int)phase;
         text(x + (int)i * 18, 104 + wobble, ch, 3, rainbow[(i + t / 150U) % 10U], TRANSPARENT);
     }
-    text_center(120, 170, "CALMVAVE SYNTH MODE", 1, DIM);
-    text_center(120, 190, "HOLD OCT- + OCT+ TO RETURN", 1, PANEL | 0x4208);
-}
-CJ_SMALL static void draw_menu(void)
-{
-    char buf[8];
-    text(8, 36, "PICK A SYNTH", 2, TEXT, TRANSPARENT);
-    for (unsigned i = 0; i < CJ_ENGINES; ++i) {
-        const struct cj_engine_desc *e = &cj_engines[i];
-        int y = 56 + (int)i * 30;
-        unsigned selected = ui.menu == i;
-        if (selected) { fill(6, y, 228, 27, dim_color(e->color)); frame_rect(6, y, 228, 27, e->color); }
-        number(buf, (int)i + 1);
-        text(12, y + 7, buf, 2, selected ? TEXT : DIM, TRANSPARENT);
-        text(36, y + 7, e->name, 2, e->color, TRANSPARENT);
-        text(128, y + 10, e->tagline, 1, selected ? TEXT : DIM, TRANSPARENT);
-        if (cj.engine == i) text(222, y + 10, "*", 1, GREEN, TRANSPARENT);
-    }
-    const char *about = cj_engines[ui.menu].about;
-    /* Wrap the description over two lines of up to 38 characters. */
-    char first[40];
-    unsigned n = (unsigned)strlen(about), cut = n;
-    if (n > 38U) { cut = 38U; while (cut && about[cut] != ' ') --cut; if (!cut) cut = 38U; }
-    memcpy(first, about, cut);
-    first[cut] = 0;
-    text(8, 178, first, 1, TEXT, TRANSPARENT);
-    if (cut < n) text(8, 188, about + cut + (about[cut] == ' '), 1, TEXT, TRANSPARENT);
-    number(buf, cj.tempo);
-    draw_knob(0, "TEMPO", buf, ACCENT);
-    number(buf, cj.swing);
-    draw_knob(1, "SWING", buf, ACCENT);
-    number(buf, cj.fx[2]);
-    draw_knob(2, "DELAY", buf, ACCENT);
-    param_value(&cj_fx_param[3], cj.fx[3], buf);
-    draw_knob(3, "CRUSH", buf, ACCENT);
-}
-CJ_SMALL static void draw_sequencer(void)
-{
-    const struct cj_engine_desc *e = &cj_engines[cj.engine];
-    const struct cj_pattern *p = pattern();
-    unsigned length = pattern_length();
-    static const char *const titles[3] = {"STEPS", "GROOVE", "GENERATE"};
-    char buf[40], name[8];
-    text(8, 36, "SEQ", 2, e->color, TRANSPARENT);
-    text(48, 36, titles[ui.seq_page % 3U], 2, TEXT, TRANSPARENT);
-    strcpy(buf, ui.step_page ? "17-32" : "1-16");
-    text(200, 40, buf, 1, length > 16U ? ACCENT : DIM, TRANSPARENT);
-    unsigned playing_step = cj.playing ? cj.play_step : 255U;
-    for (unsigned i = 0; i < 16U; ++i) {
-        unsigned step = ui.step_page * 16U + i;
-        int x = 6 + 29 * (int)(i % 8U), y = 54 + 36 * (int)(i / 8U);
-        if (step >= length) { fill(x, y, 27, 33, DEEP); continue; }
-        const struct cj_step *s = &p->step[step];
-        uint16_t bg = step == playing_step ? PLAYHEAD : (i & 4U) ? 0x10a2 : PANEL;
-        fill(x, y, 27, 33, bg);
-        if (s->flags & CJ_GATE) {
-            if (s->flags & CJ_TIE) text(x + 3, y + 4, "TIE", 1, DIM, TRANSPARENT);
-            else {
-                note_name(step_root() + s->note, name);
-                name[strlen(name) - 1] = 0;                    /* letter(s) */
-                text(x + 3, y + 3, name, 1, TEXT, TRANSPARENT);
-                char oct[4];
-                number(oct, (step_root() + s->note) / 12 - 1);
-                text(x + 3, y + 12, oct, 1, DIM, TRANSPARENT);
-            }
-            if (s->flags & CJ_ACCENT) fill(x + 2, y + 24, 10, 6, AMBER);
-            if (s->flags & CJ_SLIDE) fill(x + 15, y + 26, 10, 3, ACCENT);
-        } else text(x + 10, y + 12, "-", 1, DIM, TRANSPARENT);
-        if (step == ui.cursor) frame_rect(x - 1, y - 1, 29, 35, TEXT);
-    }
-    /* Black key legend, drawn like a little keyboard strip. */
-    text(8, 130, "BLACK KEYS:", 1, DIM, TRANSPARENT);
-    int lx = 8, ly = 142;
-    for (unsigned i = 0; i < 11U; ++i) {
-        int w = text_width(black_labels[i], 1) + 4;
-        if (lx + w > 234) { lx = 8; ly += 12; }
-        fill(lx, ly - 2, w, 11, PANEL);
-        text(lx + 2, ly, black_labels[i], 1, i < 5U ? AMBER : i < 7U ? ACCENT : GREEN, TRANSPARENT);
-        lx += w + 3;
-    }
-    /* Selected step detail. */
-    const struct cj_step *s = &p->step[ui.cursor % length];
-    strcpy(buf, "STEP ");
-    number(buf + strlen(buf), ui.cursor + 1);
-    if (s->flags & CJ_GATE) {
-        strcat(buf, "  ");
-        note_name(step_root() + s->note, buf + strlen(buf));
-        if (s->flags & CJ_ACCENT) strcat(buf, " ACC");
-        if (s->flags & CJ_SLIDE) strcat(buf, " SLIDE");
-        if (s->flags & CJ_TIE) strcat(buf, " TIE");
-    } else strcat(buf, "  REST");
-    text(8, 172, buf, 1, TEXT, TRANSPARENT);
-    if (ui.rec) text(8, 182, cj.playing ? "LIVE REC: PLAY KEYS IN TIME" : "STEP REC: KEYS WRITE + ADVANCE", 1, RED, TRANSPARENT);
-
-    switch (ui.seq_page % 3U) {
-    case 0:
-        if (s->flags & CJ_GATE) note_name(step_root() + s->note, buf); else strcpy(buf, "REST");
-        draw_knob(0, "NOTE", buf, e->color);
-        number(buf, (int)length); draw_knob(1, "LENGTH", buf, e->color);
-        number(buf, cj.swing); draw_knob(2, "SWING", buf, e->color);
-        number(buf, cj.tempo); draw_knob(3, "TEMPO", buf, e->color);
-        break;
-    case 1:
-        number(buf, cj.gate); strcat(buf, "%"); draw_knob(0, "GATE", buf, e->color);
-        note_name(step_root(), buf); draw_knob(1, "ROOT", buf, e->color);
-        strcpy(buf, "P"); number(buf + 1, cj.next_pattern + 1); draw_knob(2, "PATTERN", buf, e->color);
-        draw_knob(3, "KEYS", cj.keys_transpose ? "TRNS" : "PLAY", e->color);
-        break;
-    default:
-        number(buf, cj.gen_density); draw_knob(0, "DENSITY", buf, GREEN);
-        number(buf, cj.gen_accent); draw_knob(1, "ACCENTS", buf, GREEN);
-        number(buf, cj.gen_slide); draw_knob(2, "SLIDES", buf, GREEN);
-        draw_knob(3, "SCALE", cj_scale_names[cj.gen_scale % CJ_SCALES], GREEN);
-        break;
-    }
+    text_center(120, 166, "TEK GROOVEBOX", 2, DIM);
+    text_center(120, 196, "HOLD OCT- + OCT+ TO RETURN", 1, 0x630c);
 }
 CJ_SMALL static void draw_scene(void)
 {
-    const struct cj_engine_desc *e = &cj_engines[cj.engine];
     if (ui.page == P_SPLASH) { draw_splash(); return; }
     fill(0, 0, 240, 240, BACK);
     draw_header();
+    unsigned mute_view = ui.mute_latched || ui.mute_hold;
     switch (ui.page) {
-    case P_MENU: draw_menu(); draw_hint("KEYS 1-4 / SELECT  EDIT TO TWEAK"); break;
-    case P_EDIT: {
-        char title[24];
-        strcpy(title, e->page_title[ui.edit_page]);
-        draw_params(title, ui.edit_page, e->edit_pages);
-        draw_hint("EDIT NEXT PAGE  ENV  LFO  FX  SEQ");
-        break;
-    }
-    case P_ENV: draw_params(e->page_title[CJ_EDIT_PAGES], 0, 1); draw_hint("ENV PAGE  HOME SYNTHS"); break;
-    case P_MOD: draw_params(e->page_title[CJ_EDIT_PAGES + 1], 0, 1); draw_hint("LFO BUTTON: PER-SYNTH MOD"); break;
-    case P_FX: draw_params("DELAY + CRUSH", 0, 1); draw_hint("FX: SYNCED PING-PONG DELAY"); break;
+    case P_PRESET: draw_presets(); draw_hint("WHITE 1-8 LOAD  HOME BACK"); break;
+    case P_EDIT: case P_FX: draw_edit(); draw_hint(ui.page == P_FX ? "SELECT PAGE  SEQ BACK" : "EDIT NEXT PAGE  SEQ BACK"); break;
     default:
-        draw_sequencer();
-        draw_hint(ui.rec ? "REC TO FINISH  PLAY START/STOP"
-                         : "WHITE STEPS  ARP NEW  GLO MUTATE");
+        draw_lanes(mute_view);
+        if (mute_view) { draw_patterns(); draw_hint("WHITE 1-8 MUTE  9-16 PATTERN"); }
+        else {
+            draw_macros();
+            draw_hint(ui.rec ? "REC: KEYS RECORD INTO THE TRACK"
+                      : ui.keys_mode ? "KEYS PLAY THE TRACK  SCL BACK"
+                      : ui.accent_mode ? "WHITE KEYS SET ACCENTS"
+                      : "BLACK TRACK  WHITE STEPS  ARP NEW");
+        }
         break;
     }
 }
@@ -580,6 +604,7 @@ CJ_SMALL static void paint(uint32_t now)
         ui.band = 0;
         frame_now = now;
         cj_scope_read(frame_scope, sizeof frame_scope);
+        frame_hits = ui.hit_show;
     }
     while (ui.band < BANDS) {
         int pending = fm1_screen_pending();
@@ -610,206 +635,178 @@ CJ_SMALL static void set_led(unsigned index, unsigned on)
 }
 CJ_SMALL static void update_leds(uint32_t keys, uint32_t now)
 {
-    unsigned blink = (now / 150U) & 1U;
+    unsigned blink = (now / 120U) & 1U, mute_view = ui.mute_latched || ui.mute_hold;
     set_led(PLAY, cj.playing);
     set_led(REC, ui.rec && (blink || !cj.playing));
-    set_led(HOME, ui.page == P_MENU);
+    set_led(HOME, ui.page == P_PRESET);
     set_led(EDIT, ui.page == P_EDIT);
-    set_led(ENV, ui.page == P_ENV);
-    set_led(LFO, ui.page == P_MOD);
     set_led(FX, ui.page == P_FX);
-    set_led(SEQ, ui.page == P_SEQ);
-    set_led(SCL, cj.keys_transpose);
-    set_led(ARP, 0); set_led(GLO, 0); set_led(SAVE, 0);
-    set_led(OCT_DOWN, ui.octave < cj_engines[cj.engine].key_octave);
-    set_led(OCT_UP, ui.octave > cj_engines[cj.engine].key_octave);
+    set_led(SEQ, ui.page == P_PLAY);
+    set_led(GLO, ui.mute_latched);
+    set_led(LFO, cj.evolve);
+    set_led(SCL, ui.keys_mode);
+    set_led(ENV, cj.fill);
+    set_led(ARP, 0); set_led(SAVE, 0);
+    set_led(OCT_DOWN, ui.mute_hold || (ui.keys_mode && ui.octave < 0));
+    set_led(OCT_UP, ui.keys_mode && ui.octave > 0);
     uint32_t bits = 0;
-    if (ui.page == P_SEQ && !ui.rec) {
-        const struct cj_pattern *p = pattern();
-        unsigned length = pattern_length();
-        for (unsigned i = 0; i < 16U; ++i) {
-            unsigned step = ui.step_page * 16U + i;
-            if (step < length && (p->step[step].flags & CJ_GATE)) bits |= 1U << white_keys[i];
-            if (step == ui.cursor && blink) bits ^= 1U << white_keys[i];
-            if (cj.playing && step == cj.play_step) bits ^= 1U << white_keys[i];
+    const struct cj_pattern *p = pattern();
+    if (ui.page == P_PRESET) bits = 1U << white_keys[cj.preset];
+    else if (mute_view) {
+        for (unsigned t = 0; t < CJ_TRACKS; ++t)
+            if (!((cj.mute >> t) & 1U) && !(((ui.hit_show >> t) & 1U) && blink)) bits |= 1U << white_keys[t];
+        bits |= 1U << white_keys[8 + cj.pattern];
+        if (cj.next_pattern != cj.pattern && blink) bits |= 1U << white_keys[8 + cj.next_pattern];
+    } else if (ui.keys_mode || ui.rec) bits = keys;
+    else {
+        unsigned len = track_length(ui.track), head = cj.playing ? (unsigned)(cj.tick + len - 1U) % len : 255U;
+        for (unsigned s = 0; s < 16U; ++s) {
+            const struct cj_step *st = &p->step[ui.track][s];
+            unsigned on = s < len && (st->flags & CJ_GATE) && (!ui.accent_mode || (st->flags & CJ_ACCENT));
+            if (s == head) on = !on || blink;
+            if (on) bits |= 1U << white_keys[s];
         }
-    } else if (ui.page == P_MENU) {
-        bits = 1U << white_keys[ui.menu];
-    } else {
-        bits = keys;
-        if (cj.playing) bits |= 1U << white_keys[cj.play_step % 16U];
+    }
+    /* Black keys: the selected track glows, the others flash when they play. */
+    if (!mute_view && ui.page != P_PRESET && !ui.keys_mode && !ui.rec) {
+        for (unsigned t = 0; t < CJ_TRACKS; ++t)
+            if (t == ui.track ? !(((ui.hit_show >> t) & 1U) && blink) : ((ui.hit_show >> t) & 1U)) bits |= 1U << black_keys[t];
+        if (ui.accent_mode) bits |= 1U << black_keys[8];
     }
     for (unsigned k = 0; k < 27; ++k) set_led(14U + k, bits & (1U << k));
     ui.led_valid = 1;
 }
 
 /* -------------------------------------------------------------- input */
-CJ_SMALL static void handle_keys(uint32_t keys, uint32_t pressed, uint32_t released, unsigned glo_held)
+CJ_SMALL static void handle_keys(uint32_t pressed, uint32_t released)
 {
-    int key_shift = 12 * ui.octave;
+    unsigned mute_view = ui.mute_latched || ui.mute_hold;
     for (unsigned k = 0; k < 27; ++k) {
         uint32_t bit = 1U << k;
         if (released & bit) {
-            if (ui.key_note[k] != 0xff) { (void)cj_event(CJ_EV_NOTE_OFF, ui.key_note[k], 0); ui.key_note[k] = 0xff; }
+            if (ui.key_note[k] != 0xff) {
+                (void)cj_event(CJ_EV_NOTE_OFF, ui.key_note[k] & 0x7fU, ui.key_note[k] & 0x80U ? 0x80U : 0U);
+                ui.key_note[k] = 0xff;
+            }
             continue;
         }
         if (!(pressed & bit)) continue;
-        int slot = -1, black = -1;
-        for (unsigned i = 0; i < 16; ++i) if (white_keys[i] == k) slot = (int)i;
+        int white = -1, black = -1;
+        for (unsigned i = 0; i < 16; ++i) if (white_keys[i] == k) white = (int)i;
         for (unsigned i = 0; i < 11; ++i) if (black_keys[i] == k) black = (int)i;
-        if (glo_held && slot >= 0 && slot < CJ_PATTERNS) {
-            cj.next_pattern = (uint8_t)slot;
-            if (!cj.playing) cj.pattern = (uint8_t)slot;
-            ui.glo_used = 1;
-            say(cj.playing ? "PATTERN QUEUED FOR NEXT BAR" : "PATTERN SELECTED");
+        if (ui.page == P_PRESET) {
+            if (white >= 0 && white < CJ_PRESETS) {
+                cj_preset_load((unsigned)white);
+                ui.preset_cursor = (uint8_t)white;
+                (void)cj_event(CJ_EV_ENGINE, cj.engine, 0);
+                say(cj_presets[white].name);
+            }
             continue;
         }
-        if (ui.page == P_MENU && slot >= 0 && slot < CJ_ENGINES) {
-            select_engine((unsigned)slot);
+        if (mute_view) {
+            if (white >= 0 && white < 8) { cj.mute ^= (uint8_t)(1U << white); ui.mute_used = 1; }
+            else if (white >= 8) {
+                cj.next_pattern = (uint8_t)(white - 8);
+                if (!cj.playing) cj.pattern = cj.next_pattern;
+                ui.mute_used = 1;
+                say(cj.playing ? "PATTERN QUEUED FOR NEXT BAR" : "PATTERN SELECTED");
+            }
             continue;
         }
-        if (ui.page == P_SEQ && !ui.rec) {
-            if (slot >= 0) seq_step_key((unsigned)slot);
-            else if (black >= 0) seq_black_key((unsigned)black);
+        if (ui.keys_mode || ui.rec) {
+            if (ui.track < CJ_DRUMS) {
+                (void)cj_event(CJ_EV_DRUM, ui.track, black >= 0 ? 70 : 110);
+                if (ui.rec) record_hit(ui.track == T_PERC ? (int)k - 7 : -99);
+            } else {
+                int midi = 53 + (int)k + 12 * ui.octave + (ui.track == T_ACID ? -12 : 0);
+                midi = clampi(midi, 0, 127);
+                unsigned synth = ui.track == T_SYNTH ? 0x80U : 0U;
+                ui.key_note[k] = (uint8_t)(midi | (int)synth);
+                (void)cj_event(CJ_EV_NOTE_ON, (uint8_t)midi, (uint8_t)(100U | synth));
+                if (ui.rec) record_hit(midi - cj_track_root(ui.track));
+            }
             continue;
         }
-        int midi = 53 + (int)k + key_shift;
-        if (midi < 0) midi = 0;
-        if (midi > 127) midi = 127;
-        if (cj.keys_transpose && cj.playing && !ui.rec) {
-            cj.transpose = (int8_t)(midi - 60 - 12 * cj_engines[cj.engine].key_octave);
-            continue;
-        }
-        if (ui.rec) record_note(midi);
-        ui.key_note[k] = (uint8_t)midi;
-        (void)cj_event(CJ_EV_NOTE_ON, (uint8_t)midi, 100);
+        if (white >= 0) step_key((unsigned)white);
+        else if (black >= 0 && black < CJ_TRACKS) select_track((unsigned)black);
+        else if (black == 8) { ui.accent_mode = !ui.accent_mode; say(ui.accent_mode ? "ACCENT MODE" : "STEP MODE"); }
+        else if (black == 9) { cj_generate(pattern(), ui.track); say("NEW TRACK PATTERN"); }
+        else if (black == 10) { cj_track_clear(pattern(), ui.track); say("TRACK CLEARED"); }
     }
-    (void)keys;
 }
 CJ_SMALL static void handle_knobs(const int16_t *enc)
 {
     if (ui.page == P_SPLASH) return;
-    if (ui.page == P_MENU) {
-        int sel = (int)ui.menu + enc[0] + enc[1] + enc[6];
-        if (sel != ui.menu) ui.menu = (uint8_t)(sel < 0 ? 0 : sel >= CJ_ENGINES ? CJ_ENGINES - 1 : sel);
-        if (enc[2]) { int t = (int)cj.tempo + accelerate(enc[2], 200); cj.tempo = (uint16_t)(t < 40 ? 40 : t > 240 ? 240 : t); }
-        if (enc[3]) adjust(&cj.swing, enc[3], 50);
-        if (enc[4]) adjust(&cj.fx[2], accelerate(enc[4], 127), 127);
-        if (enc[5]) adjust(&cj.fx[3], accelerate(enc[5], 127), 127);
-        return;
-    }
-    if (ui.page == P_SEQ) {
-        struct cj_pattern *p = pattern();
-        unsigned length = pattern_length();
-        int page = (int)ui.seq_page + enc[0] + enc[1];
-        ui.seq_page = (uint8_t)(page < 0 ? 0 : page > 2 ? 2 : page);
-        if (enc[6]) {
-            int c = ((int)ui.cursor + enc[6]) % (int)length;
-            ui.cursor = (uint8_t)(c < 0 ? c + (int)length : c);
-            ui.step_page = (uint8_t)(ui.cursor / 16U);
-        }
-        struct cj_step *s = &p->step[ui.cursor % length];
-        switch (ui.seq_page) {
-        case 0:
-            if (enc[2]) {
-                int n = (int)s->note + enc[2];
-                s->note = (int8_t)(n < -24 ? -24 : n > 48 ? 48 : n);
-                s->flags |= CJ_GATE;
-                (void)cj_event(CJ_EV_NOTE_ON, (uint8_t)(step_root() + s->note), 90);
-                (void)cj_event(CJ_EV_NOTE_OFF, (uint8_t)(step_root() + s->note), 0);
-            }
-            if (enc[3]) {
-                int l = (int)length + enc[3];
-                p->length = (uint8_t)(l < 1 ? 1 : l > CJ_STEPS ? CJ_STEPS : l);
-                if (ui.cursor >= p->length) ui.cursor = (uint8_t)(p->length - 1U);
-                ui.step_page = (uint8_t)(ui.cursor / 16U);
-            }
-            if (enc[4]) adjust(&cj.swing, enc[4], 50);
-            if (enc[5]) { int t = (int)cj.tempo + accelerate(enc[5], 200); cj.tempo = (uint16_t)(t < 40 ? 40 : t > 240 ? 240 : t); }
-            break;
-        case 1:
-            if (enc[2]) { int g = (int)cj.gate + enc[2] * 5; cj.gate = (uint8_t)(g < 10 ? 10 : g > 100 ? 100 : g); }
-            if (enc[3]) { int r = cj.root_shift + enc[3]; cj.root_shift = (int8_t)(r < -12 ? -12 : r > 12 ? 12 : r); }
-            if (enc[4]) {
-                int n = (int)cj.next_pattern + enc[4];
-                cj.next_pattern = (uint8_t)(n < 0 ? 0 : n >= CJ_PATTERNS ? CJ_PATTERNS - 1 : n);
-                if (!cj.playing) cj.pattern = cj.next_pattern;
-            }
-            if (enc[5]) { cj.keys_transpose = enc[5] > 0; if (!cj.keys_transpose) cj.transpose = 0; }
-            break;
-        default:
-            if (enc[2]) adjust(&cj.gen_density, accelerate(enc[2], 127), 127);
-            if (enc[3]) adjust(&cj.gen_accent, accelerate(enc[3], 127), 127);
-            if (enc[4]) adjust(&cj.gen_slide, accelerate(enc[4], 127), 127);
-            if (enc[5]) adjust(&cj.gen_scale, enc[5], CJ_SCALES - 1);
-            break;
-        }
-        return;
-    }
-    if (ui.page == P_EDIT) {
-        int page = (int)ui.edit_page + enc[0] + enc[1];
-        int last = (int)cj_engines[cj.engine].edit_pages - 1;
-        ui.edit_page = (uint8_t)(page < 0 ? 0 : page > last ? last : page);
-    }
+    if (enc[6]) select_track((unsigned)((int)ui.track + (enc[6] > 0 ? 1 : CJ_TRACKS - 1)) % CJ_TRACKS);
+    int page_delta = enc[0] + enc[1];
+    if (ui.page == P_PRESET) {
+        if (page_delta) ui.preset_cursor = (uint8_t)clampi(ui.preset_cursor + page_delta, 0, CJ_PRESETS - 1);
+    } else if (ui.page == P_EDIT && page_delta) {
+        ui.edit_page = (uint8_t)clampi(ui.edit_page + page_delta, 0, (int)edit_pages() - 1);
+    } else if (ui.page == P_FX && page_delta) ui.fx_page = (uint8_t)clampi(ui.fx_page + page_delta, 0, 1);
     for (unsigned col = 0; col < 4; ++col) {
-        if (!enc[2 + col]) continue;
-        unsigned index;
-        uint8_t *store;
-        const struct cj_param *p = page_param(col, &index, &store);
-        if (!p->max) continue;
-        adjust(&store[index], p->kind == CJ_LIST ? enc[2 + col] : accelerate(enc[2 + col], p->max), p->max);
+        int d = enc[2 + col];
+        if (!d) continue;
+        if (ui.page == P_PLAY) {
+            int v = cj.macro[col] + accelerate(d, 127);
+            cj.macro[col] = (uint8_t)clampi(v, 0, 127);
+            continue;
+        }
+        unsigned id = knob_id(col);
+        int v, lo, hi;
+        const char *name = vp_info(id, &v, &lo, &hi);
+        if (!id || !*name) continue;
+        vp_set(id, clampi(v + accelerate(d, (unsigned)(hi - lo)), lo, hi));
+        if (id == V_NOTE && !cj.playing) {
+            int midi = cj_track_root(ui.track) + pattern()->step[ui.track][ui.last_step[ui.track]].note;
+            if (ui.track == T_PERC) (void)cj_event(CJ_EV_DRUM, T_PERC, 100);
+            else {
+                unsigned synth = ui.track == T_SYNTH ? 0x80U : 0U;
+                (void)cj_event(CJ_EV_NOTE_ON, (uint8_t)midi, (uint8_t)(90U | synth));
+                (void)cj_event(CJ_EV_NOTE_OFF, (uint8_t)midi, (uint8_t)synth);
+            }
+        }
     }
 }
-CJ_SMALL static void handle_buttons(uint32_t buttons, uint32_t pressed, uint32_t released)
+CJ_SMALL static void handle_buttons(uint32_t buttons, uint32_t pressed, uint32_t released, uint32_t now)
 {
-    if (pressed & BUTTON(HOME)) { ui.page = P_MENU; ui.menu = cj.engine; }
+    if (pressed & BUTTON(HOME)) { ui.page = ui.page == P_PRESET ? P_PLAY : P_PRESET; ui.preset_cursor = cj.preset; }
+    if (pressed & BUTTON(SEQ)) ui.page = P_PLAY;
     if (pressed & BUTTON(EDIT)) {
-        if (ui.page == P_MENU) select_engine(ui.menu);
-        if (ui.page == P_EDIT) ui.edit_page = (uint8_t)((ui.edit_page + 1U) % cj_engines[cj.engine].edit_pages);
+        if (ui.page == P_EDIT) ui.edit_page = (uint8_t)((ui.edit_page + 1U) % edit_pages());
         ui.page = P_EDIT;
     }
-    if (pressed & BUTTON(ENV)) ui.page = P_ENV;
-    if (pressed & BUTTON(LFO)) ui.page = P_MOD;
-    if (pressed & BUTTON(FX)) ui.page = P_FX;
-    if (pressed & BUTTON(SEQ)) {
-        if (ui.page == P_SEQ) ui.seq_page = (uint8_t)((ui.seq_page + 1U) % 3U);
-        ui.page = P_SEQ;
-    }
+    if (pressed & BUTTON(FX)) { if (ui.page == P_FX) ui.fx_page ^= 1U; ui.page = P_FX; }
     if (pressed & BUTTON(PLAY)) toggle_play();
-    if (pressed & BUTTON(REC)) {
-        ui.rec = !ui.rec;
-        if (ui.rec) { ui.page = P_SEQ; say(cj.playing ? "LIVE RECORD" : "STEP RECORD FROM CURSOR"); }
-        else say("RECORD OFF");
-    }
-    if (pressed & BUTTON(ARP)) { cj_pattern_generate(pattern(), cj.engine); say("NEW GROOVE GENERATED"); }
-    if (pressed & BUTTON(SCL)) {
-        cj.keys_transpose = !cj.keys_transpose;
-        if (!cj.keys_transpose) cj.transpose = 0;
-        say(cj.keys_transpose ? "KEYS TRANSPOSE THE PATTERN" : "KEYS PLAY THE SYNTH");
-    }
-    if (pressed & BUTTON(GLO)) ui.glo_used = 0;
-    if ((released & BUTTON(GLO)) && !ui.glo_used) { cj_pattern_mutate(pattern()); say("MUTATED  (HOLD GLO + KEY = PATTERN)"); }
+    if (pressed & BUTTON(GLO)) { ui.mute_latched = !ui.mute_latched; if (ui.mute_latched) ui.page = P_PLAY; }
+    if (pressed & BUTTON(LFO)) { cj.evolve = !cj.evolve; say(cj.evolve ? "EVOLVE ON: CHANGES EVERY 8 BARS" : "EVOLVE OFF"); }
+    if (pressed & BUTTON(ENV)) { cj.fill = 1; say("FILL!"); }
+    if (pressed & BUTTON(SCL)) { ui.keys_mode = !ui.keys_mode; release_live_keys(); say(ui.keys_mode ? "KEYS PLAY THE SELECTED TRACK" : "KEYS EDIT STEPS"); }
+    if (pressed & BUTTON(REC)) { ui.rec = !ui.rec; ui.page = P_PLAY; say(ui.rec ? "RECORD: PLAY KEYS" : "RECORD OFF"); }
     if (pressed & BUTTON(SAVE)) {
-        /* Copy the pattern into the next slot and switch there: instant variation. */
         unsigned next = (cj.pattern + 1U) % CJ_PATTERNS;
         cj.pat[next] = *pattern();
         cj.next_pattern = (uint8_t)next;
         if (!cj.playing) cj.pattern = (uint8_t)next;
-        say("COPIED TO NEXT PATTERN");
+        say("COPIED TO THE NEXT PATTERN");
     }
-    /* Octave buttons: step page on SEQ for long patterns, keyboard octave elsewhere. */
-    int octave = !!(pressed & BUTTON(OCT_UP)) - !!(pressed & BUTTON(OCT_DOWN));
-    if ((buttons & (BUTTON(OCT_UP) | BUTTON(OCT_DOWN))) == (BUTTON(OCT_UP) | BUTTON(OCT_DOWN))) octave = 0;
-    if (octave) {
-        if (ui.page == P_SEQ && !ui.rec && pattern_length() > 16U) {
-            ui.step_page = octave > 0 ? 1 : 0;
-            if (ui.cursor / 16U != ui.step_page) ui.cursor = (uint8_t)(ui.step_page * 16U);
-        } else {
-            int o = ui.octave + octave;
-            ui.octave = (int8_t)(o < -3 ? -3 : o > 3 ? 3 : o);
-            say(octave > 0 ? "OCTAVE UP" : "OCTAVE DOWN");
-        }
+    /* ARP: tap for a variation, hold for a brand new groove. */
+    if (pressed & BUTTON(ARP)) { ui.arp_at = now | 1U; ui.arp_long = 0; }
+    if ((buttons & BUTTON(ARP)) && ui.arp_at && !ui.arp_long && now - ui.arp_at >= 700U) {
+        ui.arp_long = 1;
+        cj_generate(pattern(), -1);
+        say("BRAND NEW GROOVE");
     }
+    if ((released & BUTTON(ARP)) && ui.arp_at) {
+        if (!ui.arp_long) { cj_variation(pattern(), 1); say("VARIATION"); }
+        ui.arp_at = 0;
+    }
+    /* OCT-: hold for mute mode (KEYS mode: octave down). OCT+: octave up. */
+    if (ui.keys_mode || ui.rec) {
+        int o = !!(pressed & BUTTON(OCT_UP)) - !!(pressed & BUTTON(OCT_DOWN));
+        if ((buttons & 3U) != 3U && o) ui.octave = (int8_t)clampi(ui.octave + o, -3, 3);
+        ui.mute_hold = 0;
+    } else ui.mute_hold = (buttons & BUTTON(OCT_DOWN)) && !(buttons & BUTTON(OCT_UP));
 }
 
 /* Panel task. The stock image calls this once the OCT- + OCT+ gesture has
@@ -825,8 +822,6 @@ CJ_SMALL int cj_panel(const struct fm1_controls *controls)
     } else ui.combo_since = ui.combo_fired = 0;
 
     if (!ui.active) {
-        /* The entry gesture is still held: it must be released before it can
-         * act again as the exit gesture. */
         ui.combo_since = now | 1U;
         ui.combo_fired = 1;
         enter(now);
@@ -840,24 +835,30 @@ CJ_SMALL int cj_panel(const struct fm1_controls *controls)
     (void)groove_master_update(controls->knob);
     frame_now = now;
     uint32_t buttons = controls->buttons & ~ui.ignore_buttons;
-    ui.ignore_buttons &= controls->buttons;           /* until released */
+    ui.ignore_buttons &= controls->buttons;
     uint32_t pressed = buttons & ~ui.prev_buttons, released = ui.prev_buttons & ~buttons;
     uint32_t key_pressed = controls->keys & ~ui.prev_keys, key_released = ui.prev_keys & ~controls->keys;
+    /* Remember which tracks played recently, for flashing lanes and keys. */
+    uint8_t hits = cj.hits;
+    if (hits) { cj.hits = 0; ui.hit_show |= hits; ui.hit_at = now; }
+    else if (now - ui.hit_at > 70U) ui.hit_show = 0;
 
     if (ui.page == P_SPLASH) {
-        /* Any key or button skips the splash once the greeting has started. */
         if ((int32_t)(now - ui.splash_until) >= 0 || ((pressed || key_pressed) && now - ui.entered_at > 400U)) {
-            ui.page = P_MENU;
-            ui.menu = cj.engine;
+            ui.page = P_PLAY;
             pressed = key_pressed = 0;
         }
+        handle_keys(0, key_released);
     } else {
-        handle_buttons(buttons, pressed, released);
-        handle_keys(controls->keys, key_pressed, key_released, (buttons & BUTTON(GLO)) != 0);
+        handle_buttons(buttons, pressed, released, now);
+        handle_keys(key_pressed, key_released);
         handle_knobs(controls->encoders);
     }
-    /* Released keys always stop their notes, even across pages. */
-    if (ui.page == P_SPLASH) handle_keys(controls->keys, 0, key_released, 0);
+    /* EVOLVE: a variation lands every 8 bars, after the fill bar. */
+    if (cj.evolve && cj.playing && cj.bars != ui.evolved_bar) {
+        ui.evolved_bar = cj.bars;
+        if ((cj.bars & 7U) == 0 && cj.bars) { cj_variation(pattern(), 1); say("EVOLVED"); }
+    }
     ui.prev_buttons = buttons;
     ui.prev_keys = controls->keys;
     update_leds(controls->keys, now);
@@ -865,15 +866,15 @@ CJ_SMALL int cj_panel(const struct fm1_controls *controls)
     return CJ_OWNED;
 }
 
-/* MIDI input while active: notes to the current synth, start/stop to the
- * sequencer. Runs on the routing task, which owns its own event ring. */
+/* MIDI input while active: notes to the selected melodic track (or ACID),
+ * start/stop to the sequencer. Runs on the routing task with its own ring. */
 CJ_SMALL int cj_midi(const uint8_t *m, size_t n)
 {
     if (!ui.active || !m || !n) return 0;
-    unsigned status = m[0] & 0xf0U;
-    if (status == 0x90 && n >= 3 && m[2]) { (void)cj_event_midi(CJ_EV_NOTE_ON, m[1], m[2]); return 1; }
-    if ((status == 0x80 || (status == 0x90 && n >= 3 && !m[2])) && n >= 2) { (void)cj_event_midi(CJ_EV_NOTE_OFF, m[1], 0); return 1; }
+    unsigned status = m[0] & 0xf0U, synth = ui.track == T_SYNTH ? 0x80U : 0U;
+    if (status == 0x90 && n >= 3 && m[2]) { (void)cj_event_midi(CJ_EV_NOTE_ON, m[1], (uint8_t)((m[2] & 0x7fU) | synth)); return 1; }
+    if ((status == 0x80 || (status == 0x90 && n >= 3 && !m[2])) && n >= 2) { (void)cj_event_midi(CJ_EV_NOTE_OFF, m[1], (uint8_t)synth); return 1; }
     if (m[0] == 0xfa) { (void)cj_event_midi(CJ_EV_START, 0, 0); return 1; }
     if (m[0] == 0xfc) { (void)cj_event_midi(CJ_EV_STOP, 0, 0); return 1; }
-    return 1; /* swallow everything else while the stock engine is parked */
+    return 1;
 }

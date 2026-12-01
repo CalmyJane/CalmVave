@@ -1,61 +1,74 @@
-# CalmVave: a hidden synth mode for the M-VAVE FM-1
+# CalmVave: a hidden techno groovebox for the M-VAVE FM-1
 
 CalmVave is a fork of M-VAVE's official open firmware, [m-vave/fm1_open](https://github.com/m-vave/fm1_open) (FM1 Open V14).
-By default the FM-1 behaves exactly like the stock FM1 Open firmware. A secret gesture switches the whole
-instrument into **Calmy Jane mode**. The mode greets you with a spoken "Hello Calmy Jane!" sample and a short
-acid riff, then opens a synth menu with four new engines and a groovebox-style step sequencer.
+By default the FM-1 behaves exactly like FM1 Open, M-VAVE's 8-track instrument. A secret gesture switches it into
+**Calmy Jane mode**: a spoken "Hello Calmy Jane!", then an 8-track techno groovebox.
 
 > **Enter or leave:** hold **OCT-** and **OCT+** together for one second.
 
 The original upstream README is kept as [README.upstream.md](README.upstream.md).
 
-## Synths
+## The groovebox
 
-Every synth uses the stock control scheme: **EDIT** cycles the tone pages, **ENV** opens the envelope,
-**KNOB 1-4** edit the four parameters shown at the bottom, and the top encoder flips pages. The **LFO**
-button opens a modulation section that works differently on each synth.
+**Tracks** (each lane on the screen has its own colour):
 
-| # | Synth | Character | EDIT pages | ENV | LFO button becomes |
-|---|-------|-----------|------------|-----|--------------------|
-| 1 | **ACID** | Mono 303-style bass with a 24 dB zero-delay ladder filter, accent buildup, slide, and four drive types | FILTER (cutoff, reso, env mod, decay) · VOICE (wave, tune, slide, accent) · DIRT (drive, type, sub, level) | amp decay, release, accent decay, key tracking | **WOBBLE**: tempo-synced LFO (4 bars to 1/32) aimed at cutoff, resonance, pitch or volume |
-| 2 | **NEON** | Supersaw cloud with 4 voices × 5 detuned saws in stereo, a sub oscillator and SVF filters | OSC · FILTER · SPACE (glide, voice count / mono, noise, level) | ADSR | **MOTION**: vibrato, filter sweep and pulse morph |
-| 3 | **FOLD** | West-coast "bongo" with 4 voices: FM sine into a wavefolder into a low pass gate | FOLDER (fold, symmetry, ratio, FM) · LPG · MORE (glide, drift, noise) | **CONTOUR**: attack, fold decay, fold env, cycling loop | **CHAOS**: LFO or sample-and-hold into fold and pitch |
-| 4 | **STRING** | Karplus-Strong plucked strings with a bow, 4 voices | PLUCK (decay, brightness, pick position, body) · TONE | **BOW**: bow level, attack, release, color | **VIBRATO**: rate, depth, delay, tremolo |
+| # | Track | Sound |
+|---|-------|-------|
+| 1 | KICK | Synthesized sine kick with pitch sweep, click and drive |
+| 2 | CLAP | Three-burst clap. It also turns into the snare roll for builds |
+| 3 | HAT | Six-oscillator metallic closed hat. It chokes the open hat |
+| 4 | OHAT | Open hat |
+| 5 | PERC | FM percussion, pitched per step |
+| 6 | RIDE | Metallic ride or shaker |
+| 7 | ACID | The 303-style mono bass: ladder filter, accent, slide |
+| 8 | SYNTH | Chord stabs, pads or arps on NEON (supersaw), FOLD (west coast) or STRING (Karplus-Strong) |
 
-**FX** is a shared tempo-synced ping-pong delay (1/32 to dotted 1/4) with a bit crusher.
+**Presets** (HOME): WAREHOUSE, ACID RAIN, DUB CHORDS, HARDGROOVE, MINIMAL, INDUSTRIAL, RAVE STABS, DEEP STRINGS.
+Each one sets the tempo, the sounds, the generator style and its **four macro knobs**. Loading a preset writes an
+8-pattern mini song: patterns 1-4 progress, 5 is a breakdown, 6 is a build with a snare roll, and 7-8 are the peak.
 
-## Buttons
+**Macros** on KNOB 1-4. Each preset picks four of these:
 
-| Button | Calmy Jane mode |
-|--------|-----------------|
-| HOME | Synth menu. White keys 1-4 pick a synth, and the knobs set tempo, swing, delay and crush. |
-| EDIT / ENV / LFO / FX | Parameter pages. Press EDIT again for the next page. |
-| SEQ | Sequencer. Press it again to cycle STEPS, GROOVE and GENERATE. |
-| PLAY | Start or stop the sequencer. |
-| REC | Record. When stopped, keys write a note and advance. When playing, keys record in time. |
-| ARP | Generate a brand-new groove in the current scale. |
-| GLO | Tap to mutate the pattern a little. Hold it and press white key 1-8 to switch pattern (queued to the bar). |
-| SAVE | Copy the pattern to the next slot and switch there, for instant variations. |
-| SCL | Toggle keys between PLAY (the keys play the synth) and TRANSPOSE (while running, a key transposes the pattern live). |
-| OCT- / OCT+ | Keyboard octave. On SEQ they flip steps 1-16 and 17-32. |
+| Macro | What it does |
+|-------|--------------|
+| FILTER | DJ filter: low-pass to the left, high-pass to the right |
+| HIPASS | High-pass sweep |
+| ROLL | Snare roll at 1/8, 1/16, 1/32 or 1/48 with rising pitch |
+| CRUSH | Bit and rate crusher |
+| THROW | Delay throw: more send and feedback |
+| ACID | Squelch: cutoff, resonance and envelope amount |
+| DENSITY | Thins out or fills up hats, perc and ride |
+| DRIVE | Master saturation |
+| KILL | Kick and bass kill for the drop |
+| RISER | Noise riser with rising synth pitch |
+| GATE | 16th-note trance gate on the synth |
+| DECAY | Longer or shorter drums |
+| PITCH | Transposes the melodic tracks |
+| SWING | Swing amount |
 
-## Sequencer
+## Controls
 
-The 303-style sequencer has up to 32 steps per pattern, 8 patterns, and per-step note, accent, slide and tie.
-It also has swing, gate length and a root shift.
+| Control | Action |
+|---------|--------|
+| PLAY | Start or stop |
+| Black keys 1-8 | Select a track (its lane is highlighted). The black keys flash when their track plays |
+| White keys 1-16 | Toggle the steps of the selected track (lit means on, blinking shows the playhead) |
+| Black key 9 / 10 / 11 | Accent mode / generate a new pattern for this track / clear the track |
+| KNOB 1-4 | The preset's four macros |
+| GLO (latching) or hold OCT- | **Mute mode**: white 1-8 mute tracks, white 9-16 pick pattern 1-8 (it switches on the next bar) |
+| ARP | Tap for a variation. Hold for a brand-new groove |
+| LFO | EVOLVE on or off: a variation every 8 bars, with a fill on bar 8 |
+| ENV | Fill now |
+| SAVE | Copy the pattern to the next slot and go there |
+| EDIT | Track pages: STEP (note, length for polymeter, level, delay send), then SOUND / engine pages |
+| FX | TEMPO, SWING, delay time and feedback. Press FX again for return, crush, root and scale |
+| HOME | Preset list. White keys 1-8 load a preset |
+| SCL | KEYS mode: the keyboard plays the selected track live. OCT-/OCT+ change the octave |
+| REC | Record from the keys into the selected track, quantized to the step |
+| SELECT encoder | Next or previous track |
 
-- **White keys** toggle and select steps. Tap a selected active step again to turn it into a rest.
-- **Black keys** edit on the fly: `ACC` `SLD` `TIE` `OCT-` `OCT+` `<<` `>>` `GEN` `MUT` `CLR` `X2`. The last ones
-  shift the pattern, generate a new groove, mutate, clear, or double the length.
-- **STEPS page** knobs: note of the selected step, length, swing, tempo. The SELECT encoder moves the cursor.
-- **GROOVE page** knobs: gate %, root, pattern (queued), keys mode.
-- **GENERATE page** knobs: density, accents, slides, scale (minor, phrygian, dorian, minor pentatonic, blues,
-  major, harmonic minor, chromatic). Then press **ARP** or the `GEN` key.
-
-External MIDI notes play the current synth while the mode is active, and MIDI Start and Stop control the sequencer.
-
-Calmy Jane settings and patterns live in RAM. They survive leaving and re-entering the mode, but not a power cycle,
-because the stock firmware already uses the whole user Flash partition.
+External MIDI notes play the selected melodic track (or ACID). MIDI Start and Stop run the sequencer.
+Groovebox state lives in RAM. It survives leaving and re-entering the mode, but not a power cycle.
 
 ## How it fits: a RAM overlay
 
@@ -71,7 +84,7 @@ therefore works in two parts:
 
    To make room, a few one-time board init functions are built for size instead of speed. The image is
    **64 bytes smaller than stock**.
-2. **The Calmy Jane overlay** ([calmyjane/](calmyjane)) is linked on its own at the address of a 112 KiB RAM buffer in
+2. **The Calmy Jane overlay** ([calmyjane/](calmyjane)): 42 KiB of code plus a 13 KiB IMA-ADPCM greeting. It is linked on its own at the address of a 112 KiB RAM buffer in
    the firmware. It is stored in a reserved 64 KiB strip of the user Flash, `[450560, 516096)`, directly below the
    DX7 voice library.
 

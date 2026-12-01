@@ -291,6 +291,21 @@ public static class CalmVaveTool
         }
     }
 
+    /* Audio interrupt counters (project protocol cmd 19) over a time window;
+     * readable while the Calmy Jane mode runs. Overruns mean CPU overload. */
+    public static string AudioStats(string match, int seconds)
+    {
+        using (var p = new Port(match))
+        {
+            Func<uint[]> read = () => { var r = Query(p, 19); return new[] { Get32(r, 0), Get32(r, 4), Get32(r, 8), Get32(r, 12) }; };
+            var before = read();
+            Thread.Sleep(seconds * 1000);
+            var after = read();
+            return string.Format("blocks +{0}, short intervals +{1}, overruns +{2}, peak ticks {3} (was {4})",
+                after[0] - before[0], after[1] - before[1], after[2] - before[2], after[3], before[3]);
+        }
+    }
+
     public static void InstallOverlay(string match, string blobPath, string backupDir)
     {
         byte[] blob = File.ReadAllBytes(blobPath);

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only WITH GPL-3.0-linking-exception
- * CalmVave internals shared by the Calmy Jane overlay sources.
+ * CalmVave internals shared by the Calmy Jane overlay sources: an 8-track
+ * techno groovebox (six synthesized drum voices, an acid bass and a synth
+ * track), presets with four performance macros, and a groove generator.
  *
  * The overlay is linked on its own (tools/calmyjane/Build-Overlay.ps1) and
  * reaches stock-image services only through the cj_host table it is handed;
@@ -23,22 +25,47 @@ int cj_panel(const struct fm1_controls *controls);
 FM1_AUDIO_CODE void cj_render(int32_t *output);
 int cj_midi(const uint8_t *message, size_t bytes);
 FM1_AUDIO_CODE unsigned cj_audio_active(void);
-/* Greeting sample: 16 kHz mu-law, provided by the overlay loader. */
-void cj_hello_set(const uint8_t *ulaw, unsigned samples);
+/* Greeting sample: 16 kHz IMA ADPCM, provided by the overlay loader. */
+void cj_hello_set(const uint8_t *adpcm, unsigned samples);
 
 enum {
     CJ_ENGINES = 4,
-    CJ_EDIT_PAGES = 3,          /* EDIT button cycles through these */
-    CJ_PAGE_PARAMS = 4,         /* one parameter per KNOB 1-4 */
-    CJ_PARAM_ENV = CJ_EDIT_PAGES * CJ_PAGE_PARAMS,  /* 12..15: ENV page */
-    CJ_PARAM_MOD = CJ_PARAM_ENV + CJ_PAGE_PARAMS,   /* 16..19: LFO page */
+    CJ_EDIT_PAGES = 3,
+    CJ_PAGE_PARAMS = 4,
+    CJ_PARAM_ENV = CJ_EDIT_PAGES * CJ_PAGE_PARAMS,  /* 12..15 */
+    CJ_PARAM_MOD = CJ_PARAM_ENV + CJ_PAGE_PARAMS,   /* 16..19 */
     CJ_PARAMS = CJ_PARAM_MOD + CJ_PAGE_PARAMS,      /* 20 per engine */
     CJ_FX_PARAMS = 4,
-    CJ_STEPS = 32,
+    CJ_TRACKS = 8,
+    CJ_DRUMS = 6,
+    CJ_DRUM_PARAMS = 4,
+    CJ_STEPS = 16,
     CJ_PATTERNS = 8,
+    CJ_PRESETS = 8,
+    CJ_MACROS = 4,
     CJ_SCALES = 8
 };
 enum { CJ_ACID, CJ_NEON, CJ_FOLD, CJ_STRING };
+enum { T_KICK, T_CLAP, T_HAT, T_OHAT, T_PERC, T_RIDE, T_ACID, T_SYNTH };
+
+/* Performance macros a preset can put on KNOB 1-4. */
+enum {
+    M_FILTER,   /* DJ filter: left low-pass, right high-pass */
+    M_HIPASS,   /* high-pass sweep for builds */
+    M_ROLL,     /* snare roll builder: 1/8, 1/16, 1/32, 1/48 with rising pitch */
+    M_CRUSH,    /* bit + rate crusher */
+    M_THROW,    /* delay throw: more send and feedback */
+    M_ACIDM,    /* acid squelch: cutoff, resonance, env mod */
+    M_DENSITY,  /* thin out or fill up hats, percussion and ride */
+    M_DRIVE,    /* master saturation */
+    M_KILL,     /* kick and bass kill for breakdowns, low cut */
+    M_RISER,    /* noise riser with rising synth pitch */
+    M_GATE,     /* 16th trance gate on the synth */
+    M_DECAY,    /* longer or shorter drums */
+    M_PITCH,    /* transpose acid and synth +-12 */
+    M_SWING,
+    M_COUNT
+};
 
 /* Parameter display kinds. Values are always 0..max knob positions. */
 enum { CJ_NUM, CJ_BIPOLAR, CJ_LIST, CJ_OFF_NUM };
@@ -50,62 +77,84 @@ struct cj_param {
 struct cj_engine_desc {
     const char *name, *tagline, *about;
     uint16_t color;
-    uint8_t edit_pages;          /* 2 or 3 */
-    uint8_t root;                /* MIDI note of sequencer note 0 */
-    int8_t key_octave;           /* default keyboard octave shift */
+    uint8_t edit_pages;
+    uint8_t root;
+    int8_t key_octave;
     uint8_t poly;
-    const char *page_title[CJ_EDIT_PAGES + 2]; /* EDIT pages, ENV, LFO */
+    const char *page_title[CJ_EDIT_PAGES + 2];
     struct cj_param param[CJ_PARAMS];
 };
 extern const struct cj_engine_desc cj_engines[CJ_ENGINES];
 extern const struct cj_param cj_fx_param[CJ_FX_PARAMS];
+extern const struct cj_param cj_drum_param[CJ_DRUM_PARAMS];
 extern const char *const cj_scale_names[CJ_SCALES];
+extern const char *const cj_macro_names[M_COUNT];
+extern const char *const cj_track_names[CJ_TRACKS];
+extern const uint16_t cj_track_colors[CJ_TRACKS];
 
 /* Step flags. A step without CJ_GATE is a rest. */
-enum { CJ_GATE = 1, CJ_ACCENT = 2, CJ_SLIDE = 4, CJ_TIE = 8 };
+enum { CJ_GATE = 1, CJ_ACCENT = 2, CJ_SLIDE = 4, CJ_RATCHET = 8 };
 struct cj_step { int8_t note; uint8_t flags; };
-struct cj_pattern { struct cj_step step[CJ_STEPS]; uint8_t length; };
+struct cj_pattern {
+    struct cj_step step[CJ_TRACKS][CJ_STEPS];
+    uint8_t length[CJ_TRACKS];               /* 1..16: tracks may run polymetric */
+};
+
+struct cj_preset {
+    const char *name, *about;
+    uint8_t tempo, swing, engine, root, scale, chord;
+    uint8_t style[8];        /* generator recipe, see cj_engines.c */
+    uint8_t macro[CJ_MACROS];
+    uint8_t drum[CJ_DRUMS][CJ_DRUM_PARAMS];
+    uint8_t level[CJ_TRACKS], send[CJ_TRACKS];
+    uint8_t fx[CJ_FX_PARAMS];
+};
+extern const struct cj_preset cj_presets[CJ_PRESETS];
 
 struct cj_state {
-    uint8_t engine;
+    uint8_t preset, engine;  /* engine: the SYNTH track's engine */
     uint8_t param[CJ_ENGINES][CJ_PARAMS];
+    uint8_t drum[CJ_DRUMS][CJ_DRUM_PARAMS];
+    uint8_t level[CJ_TRACKS], send[CJ_TRACKS];
     uint8_t fx[CJ_FX_PARAMS];
-    uint16_t tempo;            /* BPM 40..240 */
-    uint8_t swing;             /* 0..50 (%, 0 = straight, 50 = hard shuffle) */
-    uint8_t gate;              /* 10..100 % of a step */
-    int8_t root_shift;         /* -12..+12 semitones on top of engine root */
+    uint8_t macro_id[CJ_MACROS], macro[CJ_MACROS];
+    uint16_t tempo;
+    uint8_t swing, gate, root, scale, chord;
+    uint8_t style[8];
+    uint8_t mute;            /* bit per track */
+    uint8_t evolve;
     uint8_t pattern, next_pattern;
-    uint8_t gen_density, gen_accent, gen_slide, gen_scale, gen_range;
     struct cj_pattern pat[CJ_PATTERNS];
     /* live state shared with audio */
-    volatile uint8_t playing, keys_transpose;
-    volatile int8_t transpose;
-    volatile uint8_t play_step;
-    volatile uint8_t greeting;  /* greeting sample is playing */
+    volatile uint8_t playing, play_step, fill;
+    volatile uint32_t tick, bars;
+    volatile uint8_t greeting;
+    volatile uint8_t hits;   /* bit per track: triggered since the panel last looked */
 };
 extern struct cj_state cj;
 
 /* Control -> audio events. */
 enum { CJ_EV_NOTE_ON = 1, CJ_EV_NOTE_OFF, CJ_EV_ALL_OFF, CJ_EV_START, CJ_EV_STOP,
-       CJ_EV_ENGINE, CJ_EV_HELLO, CJ_EV_INTRO };
+       CJ_EV_ENGINE, CJ_EV_HELLO, CJ_EV_DRUM };
 int cj_event(uint8_t type, uint8_t a, uint8_t b);       /* panel task */
 int cj_event_midi(uint8_t type, uint8_t a, uint8_t b);  /* MIDI routing task */
 
 void cj_dsp_init(void);
 void cj_state_defaults(void);
 void cj_set_audio_active(unsigned on);
-/* Copy the most recent output for the oscilloscope: count values -128..127. */
 void cj_scope_read(int8_t *out, unsigned count);
-/* Sequencer playhead as 0..255 fraction of the current step. */
 unsigned cj_step_phase(void);
-unsigned cj_output_peak(void);
 
-/* Sequencer pattern tools (control task). */
-void cj_pattern_generate(struct cj_pattern *p, unsigned engine);
-void cj_pattern_mutate(struct cj_pattern *p);
-void cj_pattern_shift(struct cj_pattern *p, int delta);
-void cj_pattern_clear(struct cj_pattern *p);
-void cj_pattern_demo(struct cj_pattern *p);
+/* Presets and the groove generator (control task). */
+void cj_preset_load(unsigned index);
+void cj_generate(struct cj_pattern *p, int only_track);   /* -1: all tracks */
+void cj_variation(struct cj_pattern *p, unsigned strength);
+void cj_track_clear(struct cj_pattern *p, unsigned track);
 uint32_t cj_random(void);
+static inline unsigned cj_melodic(unsigned track) { return track >= T_ACID; }
+static inline int cj_track_root(unsigned track)
+{
+    return (int)cj.root + (track == T_ACID ? -12 : track == T_SYNTH ? 12 : 0);
+}
 
 #endif
