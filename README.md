@@ -109,13 +109,13 @@ The JieLi installer refuses to run without CodeBlocks. You can unpack it instead
 **Flashing is at your own risk.** Back up projects, DX7 voices and samples first. M-VAVE's updater
 (https://www.m-vave.com/download) restores the original V15 firmware.
 
-1. **Firmware:** run `.	ools\calmyjane\Flash-Firmware.ps1` after `.\sdk\Build.ps1 -Package`. No browser is
+1. **Firmware:** run `.\tools\calmyjane\Flash-Firmware.ps1` after `.\sdk\Build.ps1 -Package`. No browser is
    needed. M-VAVE's own `sdk/WebUpdate.js` unpacks and verifies the package in Node, and
    [CalmVaveTool.cs](tools/calmyjane/CalmVaveTool.cs) runs the same device-driven transfer as the workbench over
    Windows MIDI. A stock V15 unit takes the workbench's migration route. If the flash is interrupted, run it again
    and it resumes from the update loader. You can also use the built workbench page
    (`build/official-web/FM1-Official-Open-Source.html`) in Chrome: *Device update*, then *Force flash* for V15.
-2. **Overlay:** run `.	ools\calmyjane\Install-Overlay.ps1 -Port USB-Midi`. It backs up your sample bank to
+2. **Overlay:** run `.\tools\calmyjane\Install-Overlay.ps1 -Port USB-Midi`. It backs up your sample bank to
    `build/calmyjane/backups`, writes the overlay, and puts the bank back, using only the stock sample-transfer
    commands. Close the workbench page first: Windows MIDI ports can only be open in one program at a time.
 3. Hold **OCT-** and **OCT+** for one second.
