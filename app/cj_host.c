@@ -23,6 +23,14 @@ extern const struct cj_overlay_header cj_overlay_header;
 static const struct cj_overlay_header *load(void) { return &cj_overlay_header; }
 #else
 uint8_t cj_overlay_ram[CJ_RAM_BYTES] __attribute__((aligned(32)));
+static uint32_t loaded_crc;
+/* A newly installed overlay replaces the one in RAM on the next entry. The
+ * FM-1 often keeps running on USB power when switched "off". */
+static __attribute__((cold, minsize)) int stale(void)
+{
+    uint32_t crc;
+    return !fm1_flash_read(CJ_FLASH_OFFSET + offsetof(struct cj_overlay_header, crc), &crc, sizeof crc) && crc != loaded_crc;
+}
 static __attribute__((cold, minsize)) const struct cj_overlay_header *load(void)
 {
     struct cj_overlay_header *h = (struct cj_overlay_header *)cj_overlay_ram;
@@ -37,6 +45,7 @@ static __attribute__((cold, minsize)) const struct cj_overlay_header *load(void)
     uint32_t crc = h->crc;
     h->crc = 0;
     if (~groove_crc32(~0U, h, image) != crc || h->abi != CJ_OVERLAY_ABI) { h->magic = 0; return NULL; }
+    loaded_crc = crc;
     memset(cj_overlay_ram + image, 0, total - image);
     fm1_device_fence();
     return h;
@@ -51,6 +60,9 @@ __attribute__((minsize)) int cj_panel_hook(const struct fm1_controls *controls)
         if (!held_since) held_since = now | 1U;
         if (latched || now - held_since < 1000U) return CJ_STOCK;
         latched = 1;
+#ifndef FM1_HOST_TEST
+        if (overlay && stale()) overlay = NULL;
+#endif
         if (!overlay) overlay = load();
         if (!overlay) return CJ_STOCK;
         active = 1;
