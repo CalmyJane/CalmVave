@@ -1,0 +1,294 @@
+<title>Calmy Jane Bedienkarte</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@500;700&display=swap">
+<style>
+/* Layout: the FM-1 faceplate as the hero map, then three short reference blocks. Single dark look on purpose: it mirrors the device. */
+:root {
+  --bg: #121318; --panel: #1d1f26; --raised: #2a2d36; --line: #3a3e4a;
+  --fg: #e9eaf0; --muted: #9aa0b0;
+  --macro: #ff8a3d; --mode: #3fd0e0; --nav: #b9bfcc; --go: #5ee37a;
+  --display: "Chakra Petch", "Segoe UI", system-ui, sans-serif;
+  --body: "Inter", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono", Consolas, monospace;
+  color-scheme: dark;
+}
+body { background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15px; line-height: 1.55; }
+.wrap { max-width: 1080px; margin: 0 auto; padding-block: 28px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 36px; }
+header { display: grid; gap: 6px; }
+h1 { font-family: var(--display); font-size: clamp(28px, 4.4vw, 44px); margin: 0; letter-spacing: .02em; text-wrap: balance; }
+h2 { font-family: var(--display); font-size: 22px; margin: 0 0 12px; letter-spacing: .03em; text-wrap: balance; }
+.lead { color: var(--muted); max-width: 70ch; margin: 0; }
+kbd { font-family: var(--mono); font-size: .86em; background: var(--raised); border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; color: var(--fg); white-space: nowrap; }
+.gesture { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; padding: 10px 14px; border: 1px solid var(--mode); border-radius: 8px; color: var(--fg); width: fit-content; }
+.gesture b { color: var(--mode); font-family: var(--display); letter-spacing: .04em; }
+.map { overflow-x: auto; border-radius: 14px; }
+.map svg { display: block; width: 100%; min-width: 760px; height: auto; }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 7px; }
+.legend i { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px; }
+.cols > * { min-width: 0; }
+ol.steps { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; counter-reset: s; }
+ol.steps li { counter-increment: s; display: grid; grid-template-columns: 30px 1fr; gap: 10px; align-items: start; }
+ol.steps li::before { content: counter(s); font-family: var(--display); font-weight: 700; color: var(--bg); background: var(--go); border-radius: 50%; width: 26px; height: 26px; display: grid; place-items: center; font-size: 14px; }
+.layer { display: grid; gap: 10px; }
+.layer div { border-left: 3px solid var(--line); padding: 2px 0 2px 12px; }
+.layer div.mute { border-color: var(--mode); }
+.layer div.home { border-color: var(--nav); }
+.layer div.norm { border-color: var(--go); }
+.layer h3 { margin: 0; font-size: 15px; font-family: var(--display); letter-spacing: .03em; }
+.layer p { margin: 2px 0 0; color: var(--muted); }
+.tbl { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+th { font-family: var(--mono); font-size: 11px; letter-spacing: .08em; color: var(--muted); font-weight: 500; }
+td.n { font-family: var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+td.p { font-family: var(--display); font-weight: 700; letter-spacing: .02em; }
+td.m { color: var(--macro); font-family: var(--mono); font-size: 13px; }
+td.m.build { color: var(--fg); background: color-mix(in srgb, var(--macro) 22%, transparent); }
+dl.macros { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; }
+dl.macros dt { font-family: var(--mono); color: var(--macro); font-weight: 700; font-size: 13px; padding-top: 2px; }
+dl.macros dd { margin: 0; color: var(--muted); }
+.tip { border: 1px dashed var(--line); border-radius: 10px; padding: 12px 14px; color: var(--muted); }
+.tip b { color: var(--fg); }
+/* SVG text */
+.svg-orig { font-family: var(--mono); font-size: 11px; fill: var(--muted); letter-spacing: .06em; }
+.svg-fn { font-family: var(--display); font-weight: 700; font-size: 14px; letter-spacing: .03em; }
+.svg-small { font-family: var(--body); font-size: 11px; fill: var(--muted); }
+.svg-key { font-family: var(--mono); font-weight: 700; font-size: 11px; }
+@media (prefers-reduced-motion: no-preference) { .pulse { animation: pulse 1.6s ease-in-out infinite; } }
+@keyframes pulse { 50% { opacity: .35; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Calmy Jane · Bedienkarte</h1>
+    <p class="lead">So ist dein FM-1 im Techno-Groovebox-Modus belegt. Grau steht die Original-Beschriftung, farbig die neue Funktion.</p>
+    <div class="gesture"><kbd>OCT −</kbd> + <kbd>OCT +</kbd> <span>1 Sekunde halten:</span> <b>Modus an / aus</b></div>
+  </header>
+
+  <section>
+    <div class="map" role="img" aria-label="Frontplatte des FM-1 mit den Funktionen im Calmy-Jane-Modus">
+      <svg viewBox="0 0 1000 560" xmlns="http://www.w3.org/2000/svg">
+        <rect x="0" y="0" width="1000" height="560" rx="18" fill="var(--panel)"/>
+
+        <!-- Encoders left -->
+        <g>
+          <circle cx="105" cy="92" r="30" fill="var(--raised)" stroke="var(--line)" stroke-width="2"/><line x1="105" y1="92" x2="105" y2="68" stroke="var(--fg)" stroke-width="3" stroke-linecap="round"/>
+          <text x="105" y="48" text-anchor="middle" class="svg-orig">MASTER</text>
+          <text x="105" y="144" text-anchor="middle" class="svg-fn" fill="var(--nav)">LAUTSTÄRKE</text>
+
+          <circle cx="215" cy="92" r="30" fill="var(--raised)" stroke="var(--line)" stroke-width="2"/><line x1="215" y1="92" x2="231" y2="74" stroke="var(--fg)" stroke-width="3" stroke-linecap="round"/>
+          <text x="215" y="48" text-anchor="middle" class="svg-orig">SELECT</text>
+          <text x="215" y="144" text-anchor="middle" class="svg-fn" fill="var(--nav)">SEITE</text>
+          <text x="215" y="158" text-anchor="middle" class="svg-small">in EDIT / FX</text>
+
+          <circle cx="105" cy="212" r="30" fill="var(--raised)" stroke="var(--mode)" stroke-width="2.5"/><line x1="105" y1="212" x2="84" y2="196" stroke="var(--fg)" stroke-width="3" stroke-linecap="round"/>
+          <text x="105" y="172" text-anchor="middle" class="svg-orig">PRESETS</text>
+          <text x="105" y="264" text-anchor="middle" class="svg-fn" fill="var(--mode)">SPUR ◀ ▶</text>
+
+          <circle cx="215" cy="212" r="30" fill="var(--raised)" stroke="var(--line)" stroke-width="2"/><line x1="215" y1="212" x2="215" y2="188" stroke="var(--fg)" stroke-width="3" stroke-linecap="round"/>
+          <text x="215" y="172" text-anchor="middle" class="svg-orig">ALGORITHM</text>
+          <text x="215" y="264" text-anchor="middle" class="svg-fn" fill="var(--nav)">SEITE</text>
+        </g>
+
+        <!-- OCT buttons -->
+        <g>
+          <rect x="60" y="290" width="90" height="34" rx="6" fill="var(--raised)" stroke="var(--mode)" stroke-width="2"/>
+          <text x="105" y="312" text-anchor="middle" class="svg-key" fill="var(--fg)">OCT −</text>
+          <rect x="170" y="290" width="90" height="34" rx="6" fill="var(--raised)" stroke="var(--line)" stroke-width="2"/>
+          <text x="215" y="312" text-anchor="middle" class="svg-key" fill="var(--fg)">OCT +</text>
+          <text x="105" y="342" text-anchor="middle" class="svg-fn" fill="var(--mode)" font-size="12">halten = MUTE</text>
+          <text x="215" y="342" text-anchor="middle" class="svg-small">Oktave (KEYS)</text>
+        </g>
+
+        <!-- Screen -->
+        <g>
+          <rect x="300" y="36" width="240" height="240" rx="8" fill="#07080b" stroke="var(--line)" stroke-width="2"/>
+          <text x="314" y="62" class="svg-key" fill="var(--fg)">HARD RUMBLE  150</text>
+          <g font-family="var(--mono)" font-size="10" font-weight="700">
+            <rect x="314" y="78" width="212" height="13" rx="2" fill="#f80000" opacity=".85"/><text x="318" y="88" fill="#07080b">KICK</text>
+            <rect x="314" y="95" width="212" height="13" rx="2" fill="#ffa500" opacity=".55"/><text x="318" y="105" fill="#07080b">CLAP</text>
+            <rect x="314" y="112" width="212" height="13" rx="2" fill="#ffff00" opacity=".55"/><text x="318" y="122" fill="#07080b">HAT</text>
+            <rect x="314" y="129" width="212" height="13" rx="2" fill="#84ff00" opacity=".55"/><text x="318" y="139" fill="#07080b">OHAT</text>
+            <rect x="314" y="146" width="212" height="13" rx="2" fill="#00ffff" opacity=".55"/><text x="318" y="156" fill="#07080b">PERC</text>
+            <rect x="314" y="163" width="212" height="13" rx="2" fill="#c0603a" opacity=".7"/><text x="318" y="173" fill="#07080b">RMBL</text>
+            <rect x="314" y="180" width="212" height="13" rx="2" fill="#ff00ff" opacity=".55"/><text x="318" y="190" fill="#07080b">BASS</text>
+            <rect x="314" y="197" width="212" height="13" rx="2" fill="#00ff00" opacity=".55"/><text x="318" y="207" fill="#07080b">LEAD</text>
+          </g>
+          <text x="314" y="236" class="svg-small">8 Spuren, die gewählte ist hell</text>
+          <text x="314" y="256" class="svg-small" fill="var(--macro)">unten: Namen der 4 Macros</text>
+        </g>
+
+        <!-- Macro knobs -->
+        <g>
+          <rect x="566" y="30" width="410" height="132" rx="12" fill="none" stroke="var(--macro)" stroke-width="1.5" stroke-dasharray="5 5" opacity=".7"/>
+          <g>
+            <circle cx="620" cy="92" r="30" fill="var(--raised)" stroke="var(--macro)" stroke-width="2.5"/><line x1="620" y1="92" x2="602" y2="74" stroke="var(--fg)" stroke-width="3" stroke-linecap="round"/>
+            <text x="620" y="54" text-anchor="middle" class="svg-orig">KNOB 1</text><text x="620" y="144" text-anchor="middle" class="svg-fn" fill="var(--macro)">MACRO 1</text>
+            <circle cx="724" cy="92" r="30" fill="var(--raised)" stroke="var(--macro)" stroke-width="2.5"/><line x1="724" y1="92" x2="745" y2="77" stroke="var(--fg)" stroke-width="3" stroke-linecap="round"/>
+            <text x="724" y="54" text-anchor="middle" class="svg-orig">KNOB 2</text><text x="724" y="144" text-anchor="middle" class="svg-fn" fill="var(--macro)">MACRO 2</text>
+            <circle cx="828" cy="92" r="30" fill="var(--raised)" stroke="var(--macro)" stroke-width="2.5"/><line x1="828" y1="92" x2="828" y2="68" stroke="var(--fg)" stroke-width="3" stroke-linecap="round"/>
+            <text x="828" y="54" text-anchor="middle" class="svg-orig">KNOB 3</text><text x="828" y="144" text-anchor="middle" class="svg-fn" fill="var(--macro)">MACRO 3</text>
+            <circle cx="932" cy="92" r="30" fill="var(--raised)" stroke="var(--macro)" stroke-width="2.5"/><line x1="932" y1="92" x2="910" y2="79" stroke="var(--fg)" stroke-width="3" stroke-linecap="round"/>
+            <text x="932" y="54" text-anchor="middle" class="svg-orig">KNOB 4</text><text x="932" y="144" text-anchor="middle" class="svg-fn" fill="var(--macro)">MACRO 4</text>
+          </g>
+          <text x="771" y="22" text-anchor="middle" class="svg-small">langsam = fein · schnell drehen = großer Sprung · in EDIT/FX: Parameter</text>
+        </g>
+
+        <!-- Button grid: top row y=180, bottom row y=244 -->
+        <g font-family="var(--mono)">
+          <!-- top row -->
+          <g transform="translate(572,180)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--line)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">FX</text><text x="31" y="38" text-anchor="middle" class="svg-key" fill="var(--nav)">TEMPO</text><text x="31" y="49" text-anchor="middle" class="svg-small" font-size="9">+ Delay</text>
+          </g>
+          <g transform="translate(639,180)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--line)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">SEL</text><text x="31" y="38" text-anchor="middle" class="svg-key" fill="var(--mode)">KEYS</text><text x="31" y="49" text-anchor="middle" class="svg-small" font-size="9">live spielen</text>
+          </g>
+          <g transform="translate(706,180)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--macro)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">ENV</text><text x="31" y="40" text-anchor="middle" class="svg-key" fill="var(--macro)">FILL!</text>
+          </g>
+          <g transform="translate(773,180)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--macro)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">LFO</text><text x="31" y="38" text-anchor="middle" class="svg-key" fill="var(--macro)">EVOLVE</text><text x="31" y="49" text-anchor="middle" class="svg-small" font-size="9">an / aus</text>
+          </g>
+          <g transform="translate(840,180)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--line)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">EDIT</text><text x="31" y="38" text-anchor="middle" class="svg-key" fill="var(--nav)">SOUND</text><text x="31" y="49" text-anchor="middle" class="svg-small" font-size="9">der Spur</text>
+          </g>
+          <g transform="translate(907,180)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--mode)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">GLO</text><text x="31" y="38" text-anchor="middle" class="svg-key" fill="var(--mode)">MUTE</text><text x="31" y="49" text-anchor="middle" class="svg-small" font-size="9">einrasten</text>
+          </g>
+          <!-- bottom row -->
+          <g transform="translate(572,244)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--line)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">HOME</text><text x="31" y="40" text-anchor="middle" class="svg-key" fill="var(--nav)">PRESETS</text>
+          </g>
+          <g transform="translate(639,244)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--line)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">SAVE</text><text x="31" y="38" text-anchor="middle" class="svg-key" fill="var(--nav)">KOPIE</text><text x="31" y="49" text-anchor="middle" class="svg-small" font-size="9">→ nächstes</text>
+          </g>
+          <g transform="translate(706,244)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--macro)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">ARP</text><text x="31" y="38" text-anchor="middle" class="svg-key" fill="var(--macro)">VARI</text><text x="31" y="49" text-anchor="middle" class="svg-small" font-size="9">halten: NEU</text>
+          </g>
+          <g transform="translate(773,244)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--line)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">SEQ</text><text x="31" y="38" text-anchor="middle" class="svg-key" fill="var(--nav)">ZURÜCK</text><text x="31" y="49" text-anchor="middle" class="svg-small" font-size="9">Hauptseite</text>
+          </g>
+          <g transform="translate(840,244)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--go)" stroke-width="2.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">PLAY</text><text x="31" y="40" text-anchor="middle" class="svg-key" fill="var(--go)">START</text>
+          </g>
+          <g transform="translate(907,244)">
+            <rect width="62" height="54" rx="7" fill="var(--raised)" stroke="var(--line)" stroke-width="1.5"/><text x="31" y="18" text-anchor="middle" class="svg-orig">REC</text><text x="31" y="38" text-anchor="middle" class="svg-key" fill="var(--nav)">AUFN.</text><text x="31" y="49" text-anchor="middle" class="svg-small" font-size="9">von Tasten</text>
+          </g>
+        </g>
+
+        <!-- Keyboard -->
+        <g transform="translate(20,368)">
+          <!-- 16 white keys, 60 wide -->
+          <g id="whites"></g>
+          <g id="blacks"></g>
+        </g>
+        <!-- Key legend bands -->
+        <g transform="translate(20,0)">
+          <rect x="0" y="512" width="960" height="18" rx="4" fill="color-mix(in srgb, var(--go) 18%, transparent)"/>
+          <text x="480" y="525" text-anchor="middle" class="svg-small" fill="var(--fg)">Normal: weiße Tasten 1–16 = Steps der gewählten Spur an/aus (Lauflicht blinkt)</text>
+          <rect x="0" y="534" width="477" height="18" rx="4" fill="color-mix(in srgb, var(--mode) 18%, transparent)"/>
+          <text x="238" y="547" text-anchor="middle" class="svg-small" fill="var(--fg)">MUTE: 1–8 Spur stumm / an</text>
+          <rect x="483" y="534" width="477" height="18" rx="4" fill="color-mix(in srgb, var(--mode) 18%, transparent)"/>
+          <text x="721" y="547" text-anchor="middle" class="svg-small" fill="var(--fg)">MUTE: 9–16 Pattern 1–8 (wechselt nach dem Takt)</text>
+        </g>
+      </svg>
+    </div>
+    <div class="legend" style="margin-top:12px">
+      <span><i style="background:var(--macro)"></i>Performance: live drehen und drücken</span>
+      <span><i style="background:var(--mode)"></i>Modi und Spurwahl</span>
+      <span><i style="background:var(--go)"></i>Start / Stopp</span>
+      <span><i style="background:var(--nav)"></i>Seiten und Einstellungen</span>
+    </div>
+  </section>
+
+  <section class="cols">
+    <div>
+      <h2>In 60 Sekunden zum Groove</h2>
+      <ol class="steps">
+        <li><span><kbd>OCT −</kbd> + <kbd>OCT +</kbd> 1 s halten. „Hello Calmy Jane“, dann die Spuren.</span></li>
+        <li><span><kbd>PLAY</kbd> drücken. Es läuft sofort ein Beat.</span></li>
+        <li><span><kbd>HOME</kbd>, dann eine weiße Taste 1–8 für ein Preset, wieder <kbd>HOME</kbd>.</span></li>
+        <li><span><b>BUILD</b>-Macro langsam hochdrehen: Hochpass, Snare-Roll, Riser. Schnell zurückdrehen = <b>Drop</b>.</span></li>
+        <li><span><kbd>ARP</kbd> tippen für eine Variation, 1 s halten für einen ganz neuen Groove.</span></li>
+        <li><span><kbd>OCT −</kbd> halten und weiße 1 drücken: Kick weg. Nochmal: Kick zurück.</span></li>
+        <li><span><kbd>LFO</kbd> an: alle 8 Takte variiert der Groove von selbst, mit Fill.</span></li>
+      </ol>
+    </div>
+    <div>
+      <h2>Was die Tasten gerade tun</h2>
+      <div class="layer">
+        <div class="norm"><h3>Normal</h3><p>Schwarze Tasten 1–8 wählen die Spur (KICK … LEAD, sie leuchtet). Weiße 1–16 setzen deren Steps. Schwarz 9 = Akzent-Modus, 10 = neues Muster nur für diese Spur, 11 = Spur löschen.</p></div>
+        <div class="mute"><h3>Mute (OCT − halten oder GLO)</h3><p>Weiße 1–8 schalten Spuren stumm, leuchtend heißt hörbar. Weiße 9–16 wählen Pattern 1–8: 1–4 steigern sich, 5 Breakdown, 6 Build, 7–8 Peak.</p></div>
+        <div class="home"><h3>Presets (HOME)</h3><p>Weiße 1–8 laden ein Preset mit Tempo, Sounds, Song und vier Macros.</p></div>
+        <div><h3>KEYS (SEL)</h3><p>Die Tastatur spielt die gewählte Spur live. OCT −/+ wechseln die Oktave. Mit REC wird mitgeschrieben.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="cols">
+    <div>
+      <h2>Macros pro Preset</h2>
+      <div class="tbl">
+        <table>
+          <thead><tr><th>TASTE</th><th>PRESET</th><th>KNOB 1</th><th>KNOB 2</th><th>KNOB 3</th><th>KNOB 4</th></tr></thead>
+          <tbody>
+            <tr><td class="n">1</td><td class="p">HARD RUMBLE</td><td class="m">RUMBLE</td><td class="m build">BUILD</td><td class="m">DRIVE</td><td class="m">FILTER</td></tr>
+            <tr><td class="n">2</td><td class="p">ACID HARD</td><td class="m">SQUELCH</td><td class="m build">BUILD</td><td class="m">FILTER</td><td class="m">CRUSH</td></tr>
+            <tr><td class="n">3</td><td class="p">ROLLING</td><td class="m">FILTER</td><td class="m build">BUILD</td><td class="m">SQUELCH</td><td class="m">DENSITY</td></tr>
+            <tr><td class="n">4</td><td class="p">INDUSTRIAL</td><td class="m">DRIVE</td><td class="m">CRUSH</td><td class="m build">BUILD</td><td class="m">KILL</td></tr>
+            <tr><td class="n">5</td><td class="p">SCHRANZ</td><td class="m">DENSITY</td><td class="m build">BUILD</td><td class="m">DRIVE</td><td class="m">FILTER</td></tr>
+            <tr><td class="n">6</td><td class="p">HOOVER</td><td class="m build">BUILD</td><td class="m">GATE</td><td class="m">FILTER</td><td class="m">RUMBLE</td></tr>
+            <tr><td class="n">7</td><td class="p">DARK TUNNEL</td><td class="m">RUMBLE</td><td class="m">FILTER</td><td class="m">THROW</td><td class="m build">BUILD</td></tr>
+            <tr><td class="n">8</td><td class="p">BOUNCE</td><td class="m">SQUELCH</td><td class="m build">BUILD</td><td class="m">KICK</td><td class="m">DRIVE</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div>
+      <h2>Was die Macros machen</h2>
+      <dl class="macros">
+        <dt>BUILD</dt><dd>Der Drop auf einem Knopf: Hochpass, Snare-Roll, Riser, ganz oben Stille. Zurückdrehen = Drop.</dd>
+        <dt>RUMBLE</dt><dd>Mehr, längeres, dreckigeres Rumpeln nach der Kick.</dd>
+        <dt>SQUELCH</dt><dd>Bass: Filter, Resonanz und Verzerrung zusammen.</dd>
+        <dt>FILTER</dt><dd>DJ-Filter: links Tiefpass, rechts Hochpass, Mitte neutral.</dd>
+        <dt>DRIVE</dt><dd>Verzerrung auf Master und Kick.</dd>
+        <dt>CRUSH</dt><dd>Bitcrusher, macht es dreckig und digital.</dd>
+        <dt>KILL</dt><dd>Kick, Rumble und Bass weg, für Breakdowns.</dd>
+        <dt>DENSITY</dt><dd>Hats und Perc ausdünnen oder auffüllen.</dd>
+        <dt>KICK</dt><dd>Tonhöhe und Punch der Kick.</dd>
+        <dt>GATE</dt><dd>16tel-Gate auf dem Lead.</dd>
+        <dt>THROW</dt><dd>Delay-Wurf: mehr Echo und Feedback.</dd>
+      </dl>
+    </div>
+  </section>
+
+  <p class="tip"><b>Wenn du dich verlaufen hast:</b> <kbd>SEQ</kbd> bringt dich immer zur Hauptseite zurück. Raus aus dem Modus mit <kbd>OCT −</kbd> + <kbd>OCT +</kbd> (1 s). Dein Groove bleibt erhalten, bis der FM-1 vom Strom geht.</p>
+</div>
+
+<script>
+(function () {
+  const NS = 'http://www.w3.org/2000/svg', W = 60;
+  const whiteIdx = [0,2,4,6,7,9,11,12,14,16,18,19,21,23,24,26];
+  const blacks = [
+    ['KICK','#ff3030'],['CLAP','#ffa500'],['HAT','#ffff00'],['OHAT','#84ff00'],['PERC','#00ffff'],
+    ['RMBL','#d0704a'],['BASS','#ff40ff'],['LEAD','#00ff66'],['ACC','#b9bfcc'],['NEU','#ff8a3d'],['CLR','#9aa0b0']];
+  const mk = (tag, attrs, parent) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); parent.appendChild(e); return e; };
+  const wg = document.getElementById('whites'), bg = document.getElementById('blacks');
+  for (let i = 0; i < 16; i++) {
+    mk('rect', { x: i * W + 1, y: 0, width: W - 2, height: 136, rx: 4, fill: i === 0 || i === 4 || i === 8 || i === 12 ? '#e8e9ee' : '#d4d6de' }, wg);
+    const t = mk('text', { x: i * W + W / 2, y: 128, 'text-anchor': 'middle', class: 'svg-key', fill: '#2a2d36' }, wg); t.textContent = i + 1;
+  }
+  let b = 0;
+  for (let k = 0; k < 27; k++) {
+    if (whiteIdx.includes(k)) continue;
+    const center = whiteIdx.filter(x => x < k).length * W;
+    const [name, color] = blacks[b++];
+    mk('rect', { x: center - 21, y: 0, width: 42, height: 84, rx: 4, fill: '#16171c', stroke: color, 'stroke-width': 2.5 }, bg);
+    mk('rect', { x: center - 15, y: 6, width: 30, height: 5, rx: 2, fill: color }, bg);
+    const t = mk('text', { x: center, y: 72, 'text-anchor': 'middle', class: 'svg-key', fill: color, 'font-size': name.length > 3 ? 10 : 11 }, bg); t.textContent = name;
+  }
+})();
+</script>

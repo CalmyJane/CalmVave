@@ -6,6 +6,8 @@ By default the FM-1 behaves exactly like FM1 Open, M-VAVE's 8-track instrument. 
 
 > **Enter or leave:** hold **OCT-** and **OCT+** together for one second.
 
+A one-page control map (German) is in [docs/calmyjane-map.html](docs/calmyjane-map.html).
+
 The original upstream README is kept as [README.upstream.md](README.upstream.md).
 
 ## The groovebox
@@ -66,9 +68,9 @@ range in about one turn. Each preset picks four of these:
 | EDIT | Track pages: STEP (note, length for polymeter, level, delay send), then SOUND / engine pages |
 | FX | TEMPO, SWING, delay time and feedback. Press FX again for return, crush, root and scale |
 | HOME | Preset list. White keys 1-8 load a preset |
-| SCL | KEYS mode: the keyboard plays the selected track live. OCT-/OCT+ change the octave |
+| SEL (SCL) | KEYS mode: the keyboard plays the selected track live. OCT-/OCT+ change the octave |
 | REC | Record from the keys into the selected track, quantized to the step |
-| SELECT encoder | Next or previous track |
+| PRESETS encoder | Next or previous track (SELECT and ALGORITHM flip EDIT/FX pages) |
 
 External MIDI notes play the selected melodic track (or BASS). MIDI Start and Stop run the sequencer.
 Groovebox state lives in RAM. It survives leaving and re-entering the mode, but not a power cycle.
